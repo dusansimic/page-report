@@ -86,7 +86,7 @@ Two entry points over three reusable workflows. The `_`-prefixed ones are
 |---|---|---|
 | `ci.yml` | push `main`, every PR, dispatch | verify, then build CLI + image. On a push to `main` also pushes the image to GHCR as `main` + `sha-<sha>`. Never releases, never moves `latest`. |
 | `release.yml` | push tag `v*`, dispatch with a tag | verify, build, then publish a GitHub Release and push the image to GHCR. Only workflow with `contents: write`, and the only one that moves `latest`/`X.Y`. |
-| `_verify.yml` | reusable | `lint` + `test` jobs — the checks that used to live in `.pre-commit-config.yaml`, plus golangci-lint, actionlint and a `gen/`-drift check. |
+| `_verify.yml` | reusable | `lint` + `test` jobs (+ `web`). Tools come from `jdx/mise-action` (`mise.lock`, `--locked`) and steps call `mise run <task>`, so CI matches local. Includes golangci-lint, actionlint, `mise lock --check`, `check:gen` drift (buf + sqlc) and `scripts/check-docker-versions.sh`; `test` has a `postgres:19` service. |
 | `_build-cli.yml` | reusable | 4× `GOOS`/`GOARCH` matrix, uploads artifacts. |
 | `_build-image.yml` | reusable | one native runner per arch, by-digest push, merge job builds the manifest list. |
 
@@ -341,10 +341,23 @@ shellcheck $(git ls-files '*.sh')       # shellcheck
 actionlint                              # workflow lint (also shellchecks run: blocks)
 ```
 
-Local dev: set `dev: true` and `base_url: "http://localhost:5173"` in config,
-then run `mprocs` (see `mprocs.yaml`). The Vite dev server owns the origin and
-proxies `/pagereport.v1.*`, `/auth`, `/p` and `/healthz` to the Go server, so
-the browser sees one origin as it would in production.
+Local dev: `mise run dev` starts three mise daemons (experimental `[daemons]`,
+run by pitchfork): `db` (`postgres:19` container), `server` (`go run
+./cmd/pr-server`) and `web` (Vite). Each has an automatic port (`DB_PORT`,
+`SERVER_PORT`, `WEB_PORT`, bases 15432/18080/15173): the primary checkout uses
+the base, every linked git worktree adds its own slot, and the db container
+name and data dir are per worktree, so worktrees never collide. The Vite dev
+server owns the origin (`http://localhost:$WEB_PORT`) and proxies
+`/pagereport.v1.*`, `/auth`, `/p` and `/healthz` to the Go server, so the
+browser sees one origin as it would in production. `scripts/dev-env.sh` sets
+`PR_DEV`, `PR_BASE_URL`, `PR_LISTEN_ADDR`, `PR_DATABASE_URL` for the `server`
+and `web` daemons only (never in mise `[env]`, they would leak into `go test`)
+and sources the optional `.env` / `.env.local` first. Secrets (`PR_SESSION_SECRET`,
+provider settings, allowlist) go there or in `config.yml`; never in `mise.toml`.
+Other tasks: `dev:stop`, `dev:logs`, `db:psql`, `db:reset`, `db:url`, and
+`test:db` (tests against the worktree's db; CI sets `PR_TEST_DATABASE_URL`
+itself). The OAuth callback is `base_url + /auth/callback`, so it differs per
+worktree: see README "Local development".
 
 Compose reads secrets from `.env` / `.env.local`, both gitignored — keep OAuth
 client secrets and `PR_SESSION_SECRET` out of commits.

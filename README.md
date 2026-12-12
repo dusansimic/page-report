@@ -334,17 +334,49 @@ equivalent listed under "Commands" in `AGENTS.md` — `gofmt -w .`,
 
 ### Local development
 
-The browser has to see the SPA and the API on one origin, so the Vite dev
-server owns the page and proxies the API, auth and report paths to the Go
-server. In `config.yml`:
+Needs mise and Docker (or Podman). `mise install` fetches the toolchain, then:
 
-```yaml
-dev: true
-base_url: "http://localhost:5173"
+```sh
+mise run dev        # db container + server + Vite; prints the web URL
+mise run dev:stop   # stop all three
 ```
 
-Then `mprocs` (config in `mprocs.yaml`) runs both processes; open
-`http://localhost:5173`.
+`mise run dev` uses mise's experimental `[daemons]` (pitchfork). `db` is a
+`postgres:19` container, `server` is `go run ./cmd/pr-server`, `web` is the Vite
+dev server. The browser has to see the SPA and the API on one origin, so Vite
+owns the page and proxies the API, auth and report paths to the Go server.
+`scripts/dev-env.sh` sets `dev: true`, `base_url`, `listen_addr` and
+`database_url` for the processes; you only add the secrets.
+
+Create a gitignored `.env.local` (shell `KEY=value` syntax; `.env` also works):
+
+```sh
+PR_SESSION_SECRET=<at least 32 random bytes>
+PR_PROVIDER=github
+PR_GITHUB_CLIENT_ID=...
+PR_GITHUB_CLIENT_SECRET=...
+PR_ALLOWLIST=your-github-login
+```
+
+(or put the same keys in `config.yml`; the per-worktree values above win).
+
+**Worktrees.** Ports are automatic: the primary checkout uses 15432 (db), 18080
+(server) and 15173 (web); each linked git worktree adds its own offset, and the
+db container and its data are per worktree. Run `mise env | grep _PORT` to see
+them. Several worktrees can run `mise run dev` at the same time.
+
+Other tasks: `dev:logs`, `db:psql`, `db:reset` (wipe this worktree's data),
+`db:url`, and `test:db` (run Go tests against the db container; if
+`PR_TEST_DATABASE_URL` is set it is used instead).
+
+**OAuth limitation.** The callback is `base_url + /auth/callback`, and `base_url`
+follows the worktree's web port, so each worktree has a different callback URL
+(`http://localhost:<WEB_PORT>/auth/callback`). A GitHub OAuth App accepts one
+callback URL, so use one OAuth App per worktree, or pin one worktree's port
+in a gitignored `mise.local.toml` (redeclare `[daemons.web]` with a fixed
+`port` and all its other keys) and register that URL. An OIDC provider that
+allows several redirect URIs, or wildcards, is easier: register the URLs of the
+worktrees you use.
 
 See `AGENTS.md` for conventions (package boundaries, migrations, config).
 

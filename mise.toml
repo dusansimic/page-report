@@ -1,3 +1,6 @@
+[settings]
+experimental = true       # [daemons] is experimental
+
 [tools]
 go = "1.26.4"            # keep equal to the `go` line in go.mod
 node = "24"              # Dockerfile uses node:24-alpine
@@ -7,6 +10,7 @@ pnpm = "10.33.0"         # keep equal to web/app/package.json packageManager
 "aqua:sqlc-dev/sqlc" = "1.31.1"
 shellcheck = "0.12.0"
 actionlint = "1.7.12"
+pitchfork = "2.38.0"      # supervises [daemons]
 "go:github.com/pressly/goose/v3/cmd/goose" = "3.30.2"
 
 [tasks.gen]
@@ -75,4 +79,92 @@ buf generate
 sqlc generate
 git diff --exit-code -- gen/ web/app/src/gen/ internal/store/db/ \
   || { echo "generated code is stale or hand-edited; run 'mise run gen'"; exit 1; }
+'''
+
+# ---------------------------------------------------------------------------
+# Local development stack: `mise run dev`.
+#
+# Every daemon has an automatic port. The primary checkout uses `base`; each
+# linked git worktree adds a slot (1..511) derived from its path, and mise
+# exports the result as <NAME>_PORT. The db container name and its data
+# directory are per worktree too, so worktrees never collide.
+#
+# Secrets never live here. Put PR_SESSION_SECRET, PR_PROVIDER, PR_GITHUB_* /
+# PR_OIDC_*, PR_ALLOWLIST in gitignored .env.local (or .env), or in config.yml.
+# scripts/dev-env.sh loads the .env files and sets the per-worktree PR_* values
+# (base_url, listen_addr, database_url) for the server and web daemons only, so
+# they do not leak into `mise run test`.
+# ---------------------------------------------------------------------------
+
+[env]
+DEV_DATABASE_URL = "postgres://postgres:dev@127.0.0.1:{{ env.DB_PORT }}/page_report?sslmode=disable"
+
+[daemons.db]
+image = "postgres:19"
+port = { auto = true, base = 15432 }
+container_port = 5432
+proxy = false
+env = { POSTGRES_PASSWORD = "dev", POSTGRES_DB = "page_report" }
+data_mount = "/var/lib/postgresql"
+ready_cmd = "{{ runtime }} exec {{ container }} pg_isready -h 127.0.0.1 -U postgres"
+
+[daemons.server]
+run = "exec scripts/dev-env.sh go run ./cmd/pr-server"
+port = { auto = true, base = 18080 }
+proxy = false
+depends = ["db"]
+ready_cmd = "curl -fsS http://127.0.0.1:$SERVER_PORT/healthz"
+
+[daemons.web]
+run = "exec scripts/dev-env.sh pnpm --dir web/app dev"
+port = { auto = true, base = 15173 }
+proxy = false
+depends = ["server"]
+ready_cmd = "curl -fsS http://localhost:$WEB_PORT/healthz"
+
+[tasks.dev]
+description = "Start db (container), server and Vite dev server; ports are per worktree"
+depends = ["web:install"]
+run = '''
+mise daemons start --all
+echo "open http://localhost:$WEB_PORT  (OAuth callback: http://localhost:$WEB_PORT/auth/callback)"
+'''
+
+[tasks."dev:stop"]
+description = "Stop the db, server and web daemons of this worktree"
+run = "mise daemons stop"
+
+[tasks."dev:logs"]
+description = "Show daemon logs (pass daemon names or -n N)"
+run = "mise daemons logs"
+
+[tasks."db:url"]
+description = "Print the dev DATABASE_URL of this worktree"
+run = 'echo "$DEV_DATABASE_URL"'
+
+[tasks."db:psql"]
+description = "Open psql in this worktree's db container (extra args pass through)"
+daemons = "db"
+run = '''
+c=$(docker ps -q --filter label=dev.mise.daemon --filter "label=dev.mise.project=$MISE_PROJECT_ROOT" | head -n1)
+[ -n "$c" ] || { echo "db container not found"; exit 1; }
+t=-i; [ -t 0 ] && t=-it
+exec docker exec $t "$c" psql -U postgres -d page_report "$@"
+'''
+
+[tasks."test:db"]
+description = "Go tests against this worktree's db container (uses PR_TEST_DATABASE_URL if already set)"
+daemons = "db"
+env = { PR_TEST_DATABASE_URL = "{{ get_env(name='PR_TEST_DATABASE_URL', default=env.DEV_DATABASE_URL) }}" }
+run = "mise run test"
+
+[tasks."db:reset"]
+description = "Stop the db daemon, wipe this worktree's database data and start it again"
+run = '''
+mise daemons stop db
+dir=$(mise daemons ls --json | sed -n 's/.*"data_dir": "\(.*\/data\/db\)".*/\1/p' | head -n1)
+[ -n "$dir" ] || { echo "cannot find db data dir"; exit 1; }
+# Files are owned by the container's postgres user, so delete them from inside a container.
+docker run --rm -v "$dir:/data" --entrypoint sh postgres:19 -c 'rm -rf /data/* /data/.[!.]* 2>/dev/null; true'
+mise daemons start db
 '''
