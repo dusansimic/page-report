@@ -20,6 +20,7 @@ func writeConfig(t *testing.T, content string) string {
 const validYAML = `
 base_url: https://reports.example.org
 session_secret: 0123456789abcdef0123456789abcdef
+database_url: postgres://u:p@localhost:5432/db
 provider: oidc
 allowlist: [me@example.org]
 oidc:
@@ -69,6 +70,7 @@ func TestAppBaseURLDeprecationShim(t *testing.T) {
 app_base_url: https://reports.example.org
 pages_base_url: https://pages.example.org
 session_secret: 0123456789abcdef0123456789abcdef
+database_url: postgres://u:p@localhost:5432/db
 provider: oidc
 allowlist: [me@example.org]
 oidc: {issuer: https://idp.example.org, client_id: c, client_secret: s}
@@ -93,6 +95,7 @@ func TestBaseURLBeatsDeprecatedKey(t *testing.T) {
 base_url: https://new.example.org
 app_base_url: https://old.example.org
 session_secret: 0123456789abcdef0123456789abcdef
+database_url: postgres://u:p@localhost:5432/db
 provider: oidc
 allowlist: [me@example.org]
 oidc: {issuer: https://idp.example.org, client_id: c, client_secret: s}
@@ -121,6 +124,17 @@ func TestEnvOverridesFile(t *testing.T) {
 	}
 }
 
+func TestEnvDatabaseURL(t *testing.T) {
+	t.Setenv("PR_DATABASE_URL", "postgres://env:pw@db:5432/app")
+	cfg, err := Load(writeConfig(t, validYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DatabaseURL != "postgres://env:pw@db:5432/app" {
+		t.Errorf("PR_DATABASE_URL ignored: %q", cfg.DatabaseURL)
+	}
+}
+
 func TestEnvBaseURL(t *testing.T) {
 	t.Setenv("PR_BASE_URL", "https://env.example.org")
 	cfg, err := Load(writeConfig(t, validYAML))
@@ -136,6 +150,7 @@ func TestValidationFailures(t *testing.T) {
 	cases := map[string]string{
 		"missing base url": `
 session_secret: 0123456789abcdef0123456789abcdef
+database_url: postgres://u:p@localhost:5432/db
 provider: oidc
 allowlist: [me@example.org]
 oidc: {issuer: https://idp.example.org, client_id: c, client_secret: s}
@@ -143,6 +158,7 @@ oidc: {issuer: https://idp.example.org, client_id: c, client_secret: s}
 		"short secret": `
 base_url: https://reports.example.org
 session_secret: short
+database_url: postgres://u:p@localhost:5432/db
 provider: oidc
 allowlist: [me@example.org]
 oidc: {issuer: https://idp.example.org, client_id: c, client_secret: s}
@@ -150,6 +166,7 @@ oidc: {issuer: https://idp.example.org, client_id: c, client_secret: s}
 		"http without dev": `
 base_url: http://reports.example.org
 session_secret: 0123456789abcdef0123456789abcdef
+database_url: postgres://u:p@localhost:5432/db
 provider: oidc
 allowlist: [me@example.org]
 oidc: {issuer: https://idp.example.org, client_id: c, client_secret: s}
@@ -157,14 +174,31 @@ oidc: {issuer: https://idp.example.org, client_id: c, client_secret: s}
 		"bad provider": `
 base_url: https://reports.example.org
 session_secret: 0123456789abcdef0123456789abcdef
+database_url: postgres://u:p@localhost:5432/db
 provider: nope
 allowlist: [me@example.org]
 `,
 		"github missing creds": `
 base_url: https://reports.example.org
 session_secret: 0123456789abcdef0123456789abcdef
+database_url: postgres://u:p@localhost:5432/db
 provider: github
 allowlist: [me@example.org]
+`,
+		"missing database url": `
+base_url: https://reports.example.org
+session_secret: 0123456789abcdef0123456789abcdef
+provider: oidc
+allowlist: [me@example.org]
+oidc: {issuer: https://idp.example.org, client_id: c, client_secret: s}
+`,
+		"invalid database url": `
+base_url: https://reports.example.org
+session_secret: 0123456789abcdef0123456789abcdef
+database_url: "postgres://u:p@localhost:notaport/db"
+provider: oidc
+allowlist: [me@example.org]
+oidc: {issuer: https://idp.example.org, client_id: c, client_secret: s}
 `,
 		"empty allowlist": `
 base_url: https://reports.example.org
@@ -187,6 +221,7 @@ func TestDevAllowsHTTP(t *testing.T) {
 dev: true
 base_url: http://localhost:5173
 session_secret: 0123456789abcdef0123456789abcdef
+database_url: postgres://u:p@localhost:5432/db
 provider: github
 allowlist: [me]
 github: {client_id: c, client_secret: s}

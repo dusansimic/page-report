@@ -4,12 +4,14 @@ node = "24"              # Dockerfile uses node:24-alpine
 pnpm = "10.33.0"         # keep equal to web/app/package.json packageManager
 "aqua:bufbuild/buf" = "1.76.0"
 "aqua:golangci/golangci-lint" = "2.12.2"  # keep equal to _verify.yml
+"aqua:sqlc-dev/sqlc" = "1.31.1"
 shellcheck = "0.12.0"
 actionlint = "1.7.12"
+"go:github.com/pressly/goose/v3/cmd/goose" = "3.30.2"
 
 [tasks.gen]
-description = "Lint protos, format them and regenerate Go + TypeScript code"
-run = ["buf lint", "buf format -w", "buf generate"]
+description = "Lint protos, format them and regenerate Go + TypeScript + sqlc code"
+run = ["buf lint", "buf format -w", "buf generate", "sqlc generate"]
 
 [tasks."web:install"]
 description = "Install frontend dependencies (frozen lockfile)"
@@ -36,7 +38,7 @@ go test -race -p "$p" ./...
 [tasks."lint:go"]
 description = "gofmt check, go mod tidy check, golangci-lint"
 run = '''
-out=$(gofmt -l . | grep -v '^gen/' || true)
+out=$(gofmt -l . | grep -v -e '^gen/' -e '^internal/store/db/' || true)
 [ -z "$out" ] || { echo "gofmt needed:"; echo "$out"; exit 1; }
 go mod tidy -diff
 golangci-lint run ./...
@@ -67,9 +69,10 @@ description = "Format Go, go.mod and protos"
 run = ["gofmt -w .", "go mod tidy", "buf format -w"]
 
 [tasks."check:gen"]
-description = "Regenerate code and fail if gen/ or web/app/src/gen differ"
+description = "Regenerate code and fail if gen/, web/app/src/gen or internal/store/db differ"
 run = '''
 buf generate
-git diff --exit-code -- gen/ web/app/src/gen/ \
-  || { echo "gen/ is stale or hand-edited; run 'mise run gen'"; exit 1; }
+sqlc generate
+git diff --exit-code -- gen/ web/app/src/gen/ internal/store/db/ \
+  || { echo "generated code is stale or hand-edited; run 'mise run gen'"; exit 1; }
 '''

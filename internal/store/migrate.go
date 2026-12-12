@@ -1,32 +1,28 @@
 package store
 
 import (
-	"database/sql"
-	"errors"
+	"context"
 	"fmt"
 
-	"github.com/golang-migrate/migrate/v4"
-	migratesqlite "github.com/golang-migrate/migrate/v4/database/sqlite"
-	"github.com/golang-migrate/migrate/v4/source/iofs"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 
 	"github.com/dusan/page-report/migrations"
 )
 
-// Migrate applies all pending migrations to db.
-func Migrate(db *sql.DB) error {
-	src, err := iofs.New(migrations.FS, ".")
+// Migrate applies all pending goose migrations to the database behind pool.
+// goose keeps its version table in the connection's current schema.
+func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
+	// Closing the *sql.DB does not close the pool it wraps.
+	db := stdlib.OpenDBFromPool(pool)
+	defer db.Close()
+
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
 	if err != nil {
-		return fmt.Errorf("load migrations: %w", err)
+		return fmt.Errorf("init migrations: %w", err)
 	}
-	driver, err := migratesqlite.WithInstance(db, &migratesqlite.Config{})
-	if err != nil {
-		return fmt.Errorf("migrate driver: %w", err)
-	}
-	m, err := migrate.NewWithInstance("iofs", src, "sqlite", driver)
-	if err != nil {
-		return fmt.Errorf("init migrate: %w", err)
-	}
-	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if _, err := provider.Up(ctx); err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
 	return nil

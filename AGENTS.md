@@ -16,11 +16,11 @@ two binaries.
 | `gen/` | buf-generated code — **never hand-edit** |
 | `internal/config` | viper config: YAML + `PR_*` env overrides |
 | `internal/auth` | goth web login, session cookie, CLI token mint/validate, allowlist |
-| `internal/store` | SQLite persistence + golang-migrate runner |
+| `internal/store` | Postgres persistence (pgx + sqlc queries in `queries/`, generated `db/`) + goose runner |
 | `internal/server` | HTTP surface: one mux, both RPC services, SPA + page serving |
 | `internal/client` | CLI-side: token store, XDG config file, connect client |
 | `web/app` | React SPA (Vite + TS); `dist` is embedded into the server |
-| `migrations/` | numbered SQL migration pairs, embedded into the binary |
+| `migrations/` | goose SQL migrations (`00001_init.sql`, ...), embedded into the binary |
 | `skills/page-report/` | agent skill (`SKILL.md`, `examples/`, `templates/`) teaching the upload flow |
 | `install.sh` | POSIX curl-to-shell installer for the CLI |
 
@@ -44,9 +44,21 @@ match the proto, which is what makes "never hand-edit `gen/`" enforceable.
 
 ## Migrations
 
-Add a numbered pair `migrations/00000N_name.{up,down}.sql` (golang-migrate
-convention). Never edit an already-applied migration. Migrations are embedded
-via the `migrations` package and applied automatically at server startup.
+Add `migrations/0000N_name.sql` with `-- +goose Up` / `-- +goose Down`
+sections (`goose -dir migrations create name sql` works; goose is pinned in mise.toml). Never edit an
+already-applied migration. Migrations are embedded via the `migrations` package
+and applied automatically at server startup. sqlc reads the same directory as
+its schema, so after a migration or a change under `internal/store/queries/`
+run `sqlc generate` (`mise run gen`); `internal/store/db` is generated, never
+hand-edit it.
+
+Store tests need Postgres: set `PR_TEST_DATABASE_URL`. Each test gets a private
+schema (`internal/store/storetest`); without the variable tests skip, except
+under `CI=true`, where they fail.
+
+Installs that still have the old SQLite file move their data once with
+`pr-server import-sqlite --from <file>` (`internal/store/sqliteimport`, the only
+user of the SQLite driver).
 
 ## Config
 
@@ -267,7 +279,7 @@ existence. `store.GetPage` (unscoped) exists for `/p/{id}` serving only, because
 report links stay shareable between allowlisted people.
 
 Rows predating the column have `owner_subject = ''` and are matched on their
-`created_by` label instead (`ownerClause` in `internal/store/sqlite.go`). There
+`created_by` label instead (the `legacy_labels` predicate in `internal/store/queries/pages.sql`). There
 is no backfill: `created_by` is not a stable key.
 
 Pages also carry an optional agent session (`session_source`, `session_id`,

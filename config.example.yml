@@ -16,8 +16,9 @@ listen_addr: ":8080"
 # redirect there — see the Caddyfile.
 base_url: "https://reports.example.com"
 
-# Path to the SQLite database file. Env: PR_DB_PATH. Default "page-report.db".
-db_path: "/data/page-report.db"
+# Postgres connection URL (required). Env: PR_DATABASE_URL.
+# Migrations are applied automatically at startup.
+database_url: "postgres://page_report:change-me@localhost:5432/page_report?sslmode=disable"
 
 # Secret for signing session cookies, at least 32 bytes.
 # Env: PR_SESSION_SECRET. Generate with: openssl rand -hex 32

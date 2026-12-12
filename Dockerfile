@@ -28,6 +28,5 @@ RUN CGO_ENABLED=0 go build -trimpath \
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/pr-server /pr-server
-VOLUME /data
 EXPOSE 8080
 ENTRYPOINT ["/pr-server"]

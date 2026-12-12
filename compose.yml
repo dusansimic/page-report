@@ -1,14 +1,33 @@
 services:
+  db:
+    image: postgres:19
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-page_report}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a database password}
+      POSTGRES_DB: ${POSTGRES_DB:-page_report}
+    volumes:
+      # Postgres 18+ images keep PGDATA under /var/lib/postgresql.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   app:
     build: .
     restart: unless-stopped
     env_file:
       - path: .env
         required: false
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
       # Public base URL. Everything is served from this one origin.
       PR_BASE_URL: ${PR_BASE_URL:?e.g. https://reports.example.com}
-      PR_DB_PATH: /data/page-report.db
+      PR_DATABASE_URL: postgres://${POSTGRES_USER:-page_report}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-page_report}
       # >= 32 random bytes, e.g. `openssl rand -hex 32`.
       PR_SESSION_SECRET: ${PR_SESSION_SECRET:?set a 32+ byte secret}
       # "github" or "oidc". Used for human web login only; CLI tokens are
@@ -23,7 +42,10 @@ services:
       PR_OIDC_CLIENT_ID: ${PR_OIDC_CLIENT_ID:-}
       PR_OIDC_CLIENT_SECRET: ${PR_OIDC_CLIENT_SECRET:-}
     volumes:
-      - data:/data
+      # Old SQLite data, only needed once to move an existing install:
+      #   docker compose run --rm app import-sqlite --from /data/page-report.db
+      # This mount and the `data` volume can be dropped after a successful import.
+      - data:/data:ro
 
   caddy:
     image: caddy:2
@@ -43,6 +65,7 @@ services:
       - app
 
 volumes:
+  pgdata:
   data:
   caddy_data:
   caddy_config:

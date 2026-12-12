@@ -22,7 +22,7 @@ flowchart TB
     end
 
     origin --> server["pr-server"]
-    server --> db[("SQLite (/data)")]
+    server --> db[("Postgres")]
 ```
 
 One origin, one binary. The dashboard is a React SPA embedded in the server.
@@ -229,7 +229,7 @@ see `config.example.yml` for the full commented reference.
 |---|---|---|---|
 | `listen_addr` | `PR_LISTEN_ADDR` | `:8080` | bind address |
 | `base_url` | `PR_BASE_URL` | — | public base URL (everything is served here) |
-| `db_path` | `PR_DB_PATH` | `page-report.db` | SQLite file |
+| `database_url` | `PR_DATABASE_URL` | — | Postgres connection URL |
 | `session_secret` | `PR_SESSION_SECRET` | — | ≥32 bytes, signs session cookies |
 | `session_ttl` | `PR_SESSION_TTL` | `24h` | web session lifetime |
 | `max_upload_bytes` | `PR_MAX_UPLOAD_BYTES` | `5242880` | upload size cap |

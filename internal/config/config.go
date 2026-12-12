@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/viper"
 )
 
@@ -40,7 +41,7 @@ type Config struct {
 	// release so an existing deployment still boots after upgrading. See Load.
 	AppBaseURL string `mapstructure:"app_base_url"`
 
-	DBPath         string        `mapstructure:"db_path"`
+	DatabaseURL    string        `mapstructure:"database_url"`
 	SessionSecret  string        `mapstructure:"session_secret"`
 	SessionTTL     time.Duration `mapstructure:"session_ttl"`
 	MaxUploadBytes int64         `mapstructure:"max_upload_bytes"`
@@ -69,7 +70,7 @@ var keys = []string{
 	"listen_addr",
 	"base_url",
 	"app_base_url",
-	"db_path",
+	"database_url",
 	"session_secret",
 	"session_ttl",
 	"max_upload_bytes",
@@ -91,7 +92,6 @@ func Load(path string) (*Config, error) {
 	v := viper.New()
 
 	v.SetDefault("listen_addr", ":8080")
-	v.SetDefault("db_path", "page-report.db")
 	v.SetDefault("session_ttl", "24h")
 	v.SetDefault("max_upload_bytes", 5*1024*1024)
 	v.SetDefault("token_mint_reauth_window", "10m")
@@ -159,6 +159,11 @@ func (c *Config) Validate() error {
 
 	checkBaseURL(&errs, "base_url", c.BaseURL, c.Dev)
 
+	if c.DatabaseURL == "" {
+		add("database_url is required")
+	} else if _, err := pgxpool.ParseConfig(c.DatabaseURL); err != nil {
+		add("database_url is invalid: %v", err)
+	}
 	if len(c.SessionSecret) < 32 {
 		add("session_secret must be at least 32 bytes")
 	}
