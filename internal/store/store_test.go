@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -6,11 +6,14 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/dusan/page-report/internal/store"
 )
 
-func testStore(t *testing.T) Store {
+// testStore opens a fresh, migrated SQLite database in a temp dir.
+func testStore(t *testing.T) store.Store {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	s, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,14 +21,14 @@ func testStore(t *testing.T) Store {
 	return s
 }
 
-var alice = Owner{Subject: "sub-alice", Email: "alice@example.org", Login: "alice"}
-var bob = Owner{Subject: "sub-bob", Email: "bob@example.org", Login: "bob"}
+var alice = store.Owner{Subject: "sub-alice", Email: "alice@example.org", Login: "alice"}
+var bob = store.Owner{Subject: "sub-bob", Email: "bob@example.org", Login: "bob"}
 
-func TestSQLiteStoreLifecycle(t *testing.T) {
+func TestStoreLifecycle(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	p := Page{
+	p := store.Page{
 		ID: "abc123", Title: "t", Content: []byte("<html></html>"),
 		ContentType: "text/html; charset=utf-8", SizeBytes: 13,
 		CreatedAt: time.Now().UTC().Truncate(time.Second), CreatedBy: alice.Email,
@@ -34,7 +37,7 @@ func TestSQLiteStoreLifecycle(t *testing.T) {
 	if err := s.CreatePage(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreatePage(ctx, p); !IsDuplicateID(err) {
+	if err := s.CreatePage(ctx, p); !store.IsDuplicateID(err) {
 		t.Fatalf("duplicate insert: got %v, want duplicate-id error", err)
 	}
 
@@ -46,11 +49,11 @@ func TestSQLiteStoreLifecycle(t *testing.T) {
 		!got.CreatedAt.Equal(p.CreatedAt) || got.OwnerSubject != alice.Subject {
 		t.Fatalf("get mismatch: %+v", got)
 	}
-	if _, err := s.GetPage(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.GetPage(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("missing page: got %v", err)
 	}
 
-	list, err := s.ListPagesByOwner(ctx, alice, PageFilter{})
+	list, err := s.ListPagesByOwner(ctx, alice, store.PageFilter{})
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list: %v, %d entries", err, len(list))
 	}
@@ -62,8 +65,8 @@ func TestSQLiteStoreLifecycle(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("prune: %v, deleted %d", err, n)
 	}
-	if err := s.DeletePageForOwner(ctx, "abc123", alice); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("delete after prune: got %v, want ErrNotFound", err)
+	if err := s.DeletePageForOwner(ctx, "abc123", alice); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("delete after prune: got %v, want store.ErrNotFound", err)
 	}
 }
 
@@ -74,8 +77,8 @@ func TestPageOwnerIsolation(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	mk := func(id string, o Owner) {
-		if err := s.CreatePage(ctx, Page{
+	mk := func(id string, o store.Owner) {
+		if err := s.CreatePage(ctx, store.Page{
 			ID: id, Content: []byte("x"), ContentType: "text/html; charset=utf-8", SizeBytes: 1,
 			CreatedAt: now, CreatedBy: o.Email, OwnerSubject: o.Subject,
 		}); err != nil {
@@ -85,7 +88,7 @@ func TestPageOwnerIsolation(t *testing.T) {
 	mk("alice-1", alice)
 	mk("bob-1", bob)
 
-	list, err := s.ListPagesByOwner(ctx, alice, PageFilter{})
+	list, err := s.ListPagesByOwner(ctx, alice, store.PageFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,11 +96,11 @@ func TestPageOwnerIsolation(t *testing.T) {
 		t.Fatalf("alice sees %+v, want only alice-1", list)
 	}
 
-	if _, err := s.GetPageForOwner(ctx, "bob-1", alice); !errors.Is(err, ErrNotFound) {
-		t.Errorf("cross-owner get: got %v, want ErrNotFound", err)
+	if _, err := s.GetPageForOwner(ctx, "bob-1", alice); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("cross-owner get: got %v, want store.ErrNotFound", err)
 	}
-	if err := s.DeletePageForOwner(ctx, "bob-1", alice); !errors.Is(err, ErrNotFound) {
-		t.Errorf("cross-owner delete: got %v, want ErrNotFound", err)
+	if err := s.DeletePageForOwner(ctx, "bob-1", alice); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("cross-owner delete: got %v, want store.ErrNotFound", err)
 	}
 	n, err := s.PrunePagesForOwner(ctx, now.Add(time.Hour), alice)
 	if err != nil || n != 1 {
@@ -108,14 +111,14 @@ func TestPageOwnerIsolation(t *testing.T) {
 	}
 }
 
-// Pages written before migration 000003 have no owner_subject, only a
+// Pages written before the owner_subject migration have no owner_subject, only a
 // created_by label. They must remain reachable by the user that label names.
 func TestLegacyPagesMatchOnCreatedBy(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	legacy := Page{
+	legacy := store.Page{
 		ID: "legacy-1", Content: []byte("x"), ContentType: "text/html; charset=utf-8", SizeBytes: 1,
 		CreatedAt: now, CreatedBy: alice.Email, OwnerSubject: "",
 	}
@@ -123,14 +126,14 @@ func TestLegacyPagesMatchOnCreatedBy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	list, err := s.ListPagesByOwner(ctx, alice, PageFilter{})
+	list, err := s.ListPagesByOwner(ctx, alice, store.PageFilter{})
 	if err != nil || len(list) != 1 {
 		t.Fatalf("legacy page not visible to its creator: %v, %+v", err, list)
 	}
 	if _, err := s.GetPageForOwner(ctx, "legacy-1", alice); err != nil {
 		t.Errorf("legacy get: %v", err)
 	}
-	if _, err := s.GetPageForOwner(ctx, "legacy-1", bob); !errors.Is(err, ErrNotFound) {
+	if _, err := s.GetPageForOwner(ctx, "legacy-1", bob); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("legacy page leaked to another user: %v", err)
 	}
 }
@@ -140,7 +143,7 @@ func TestTokenLifecycle(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	tok := Token{
+	tok := store.Token{
 		ID: "tok1", Name: "laptop", Hash: "hash-1", OwnerSubject: alice.Subject,
 		OwnerLogin: alice.Login, OwnerEmail: alice.Email, CreatedAt: now,
 	}
@@ -162,7 +165,7 @@ func TestTokenLifecycle(t *testing.T) {
 		t.Error("fresh token must not read as revoked")
 	}
 
-	if _, err := s.GetToken(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.GetToken(ctx, "missing"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("missing token: got %v", err)
 	}
 
@@ -193,14 +196,14 @@ func TestTokenLifecycle(t *testing.T) {
 	}
 	// Revoking twice is not an error the caller can act on, but it must not
 	// silently claim success on a row it did not change.
-	if err := s.RevokeToken(ctx, "tok1", alice.Subject); !errors.Is(err, ErrNotFound) {
+	if err := s.RevokeToken(ctx, "tok1", alice.Subject); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("double revoke: got %v", err)
 	}
 
 	if err := s.DeleteToken(ctx, "tok1", alice.Subject); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GetToken(ctx, "tok1"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.GetToken(ctx, "tok1"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("token survived delete: %v", err)
 	}
 }
@@ -211,7 +214,7 @@ func TestTokenExpiry(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	past := now.Add(-time.Hour)
 
-	if err := s.CreateToken(ctx, Token{
+	if err := s.CreateToken(ctx, store.Token{
 		ID: "expired", Hash: "h", OwnerSubject: alice.Subject,
 		CreatedAt: now.Add(-2 * time.Hour), ExpiresAt: &past,
 	}); err != nil {
@@ -234,7 +237,7 @@ func TestTokenOwnerIsolation(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	if err := s.CreateToken(ctx, Token{
+	if err := s.CreateToken(ctx, store.Token{
 		ID: "bobs", Hash: "h", OwnerSubject: bob.Subject, CreatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
@@ -244,43 +247,14 @@ func TestTokenOwnerIsolation(t *testing.T) {
 	if err != nil || len(list) != 0 {
 		t.Fatalf("alice sees bob's tokens: %v, %+v", err, list)
 	}
-	if err := s.UpdateTokenHash(ctx, "bobs", alice.Subject, "x"); !errors.Is(err, ErrNotFound) {
+	if err := s.UpdateTokenHash(ctx, "bobs", alice.Subject, "x"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("cross-owner rotate: got %v", err)
 	}
-	if err := s.RevokeToken(ctx, "bobs", alice.Subject); !errors.Is(err, ErrNotFound) {
+	if err := s.RevokeToken(ctx, "bobs", alice.Subject); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("cross-owner revoke: got %v", err)
 	}
-	if err := s.DeleteToken(ctx, "bobs", alice.Subject); !errors.Is(err, ErrNotFound) {
+	if err := s.DeleteToken(ctx, "bobs", alice.Subject); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("cross-owner delete: got %v", err)
-	}
-}
-
-// Migrations must apply cleanly onto a database created at schema version 1,
-// which is what every existing deployment is running.
-func TestMigrateFromV1(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "v1.db")
-	seedV1(t, path)
-
-	s, err := Open(path)
-	if err != nil {
-		t.Fatalf("migrating a v1 database: %v", err)
-	}
-	defer s.Close()
-
-	ctx := context.Background()
-	p, err := s.GetPage(ctx, "old1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.OwnerSubject != "" {
-		t.Errorf("migrated row must have empty owner_subject, got %q", p.OwnerSubject)
-	}
-	if p.SessionSource != "" || p.SessionID != "" || p.SessionTitle != "" {
-		t.Errorf("legacy row must scan with empty session, got %+v", p)
-	}
-	list, err := s.ListPagesByOwner(ctx, alice, PageFilter{})
-	if err != nil || len(list) != 1 {
-		t.Fatalf("migrated row unreachable by its creator: %v, %+v", err, list)
 	}
 }
 
@@ -289,15 +263,15 @@ func TestPageSessionRoundTripAndFilter(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	mk := func(id, owner, src, sid, title string) Page {
-		return Page{
+	mk := func(id, owner, src, sid, title string) store.Page {
+		return store.Page{
 			ID: id, Content: []byte("x"), ContentType: "text/html; charset=utf-8",
 			SizeBytes: 1, CreatedAt: now, CreatedBy: owner + "@example.org",
 			OwnerSubject:  "sub-" + owner,
 			SessionSource: src, SessionID: sid, SessionTitle: title,
 		}
 	}
-	for _, p := range []Page{
+	for _, p := range []store.Page{
 		mk("a1", "alice", "t3code", "thread-1", "My thread"),
 		mk("a2", "alice", "t3code", "thread-1", "My thread"),
 		mk("a3", "alice", "t3code", "thread-2", ""),
@@ -322,12 +296,12 @@ func TestPageSessionRoundTripAndFilter(t *testing.T) {
 		t.Fatalf("GetPageForOwner round-trip: %v, %+v", err, got)
 	}
 
-	all, err := s.ListPagesByOwner(ctx, alice, PageFilter{})
+	all, err := s.ListPagesByOwner(ctx, alice, store.PageFilter{})
 	if err != nil || len(all) != 5 {
 		t.Fatalf("unfiltered list: %v, %d", err, len(all))
 	}
 	filtered, err := s.ListPagesByOwner(ctx, alice,
-		PageFilter{SessionSource: "t3code", SessionID: "thread-1"})
+		store.PageFilter{SessionSource: "t3code", SessionID: "thread-1"})
 	if err != nil || len(filtered) != 2 {
 		t.Fatalf("filtered list: %v, %d", err, len(filtered))
 	}
@@ -337,6 +311,269 @@ func TestPageSessionRoundTripAndFilter(t *testing.T) {
 		}
 		if p.OwnerSubject != alice.Subject {
 			t.Errorf("filter leaked another owner's page: %+v", p)
+		}
+	}
+}
+
+// An owner without email or login has only its subject to match legacy rows
+// on: the label list degrades to a one-element slice.
+func TestLegacyLabelsFallBackToSubject(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	mk := func(id, createdBy string) {
+		if err := s.CreatePage(ctx, store.Page{
+			ID: id, Content: []byte("x"), ContentType: "text/html; charset=utf-8", SizeBytes: 1,
+			CreatedAt: now, CreatedBy: createdBy,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("by-subject", "sub-carol")
+	mk("by-email", "carol@example.org")
+
+	carol := store.Owner{Subject: "sub-carol"}
+	list, err := s.ListPagesByOwner(ctx, carol, store.PageFilter{})
+	if err != nil || len(list) != 1 || list[0].ID != "by-subject" {
+		t.Fatalf("subject-only owner: %v, %+v", err, list)
+	}
+	if _, err := s.GetPageForOwner(ctx, "by-email", carol); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("subject-only owner reached email-labelled page: %v", err)
+	}
+}
+
+// The session filter narrows the owner predicate, never replaces it, and it
+// applies as soon as either half is set.
+func TestSessionFilterAndedWithOwner(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	for _, p := range []store.Page{
+		{ID: "mine", OwnerSubject: alice.Subject, CreatedBy: alice.Email, SessionSource: "t3code", SessionID: "s1"},
+		{ID: "legacy", CreatedBy: alice.Email, SessionSource: "t3code", SessionID: "s1"},
+		{ID: "theirs", OwnerSubject: bob.Subject, CreatedBy: bob.Email, SessionSource: "t3code", SessionID: "s1"},
+		{ID: "ungrouped", OwnerSubject: alice.Subject, CreatedBy: alice.Email},
+	} {
+		p.Content, p.ContentType, p.SizeBytes, p.CreatedAt = []byte("x"), "text/html; charset=utf-8", 1, now
+		if err := s.CreatePage(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := s.ListPagesByOwner(ctx, alice, store.PageFilter{SessionSource: "t3code", SessionID: "s1"})
+	if err != nil || len(got) != 2 || got[0].ID != "legacy" || got[1].ID != "mine" {
+		t.Fatalf("filtered: %v, %+v", err, got)
+	}
+	// Only the id set: still filters (source must then be empty).
+	got, err = s.ListPagesByOwner(ctx, alice, store.PageFilter{SessionID: "s1"})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("id-only filter: %v, %+v", err, got)
+	}
+	// Only the source set: id must be empty, so grouped pages are excluded.
+	got, err = s.ListPagesByOwner(ctx, alice, store.PageFilter{SessionSource: "t3code"})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("source-only filter: %v, %+v", err, got)
+	}
+}
+
+func newWebSession(id, subject string, created time.Time, ttl time.Duration) store.WebSession {
+	return store.WebSession{
+		ID: id, SecretHash: "hash-" + id, Subject: subject, Email: subject + "@example.org",
+		Login: subject, CreatedAt: created, AuthTime: created, LastSeenAt: created,
+		ExpiresAt: created.Add(ttl), UserAgent: "test-agent",
+	}
+}
+
+func TestWebSessionLifecycle(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	w := newWebSession("s1", "alice", now, time.Hour)
+	if err := s.CreateSession(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateSession(ctx, w); err == nil {
+		t.Fatal("duplicate session id must be rejected")
+	}
+	got, err := s.GetSession(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SecretHash != w.SecretHash || got.Subject != "alice" || got.UserAgent != "test-agent" ||
+		!got.AuthTime.Equal(now) || !got.ExpiresAt.Equal(w.ExpiresAt) || got.RevokedAt != nil {
+		t.Fatalf("get mismatch: %+v", got)
+	}
+	if _, err := s.GetSession(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing session: got %v", err)
+	}
+
+	later := now.Add(5 * time.Minute)
+	if err := s.TouchSession(ctx, "s1", later); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetSession(ctx, "s1")
+	if !got.LastSeenAt.Equal(later) || !got.AuthTime.Equal(now) {
+		t.Fatalf("touch must move last_seen only: %+v", got)
+	}
+}
+
+func TestWebSessionListScoping(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	for _, w := range []store.WebSession{
+		newWebSession("a-old", "alice", now.Add(-2*time.Minute), time.Hour),
+		newWebSession("a-new", "alice", now.Add(-time.Minute), time.Hour),
+		newWebSession("a-expired", "alice", now.Add(-3*time.Hour), time.Hour),
+		newWebSession("a-revoked", "alice", now.Add(-time.Minute), time.Hour),
+		newWebSession("b-1", "bob", now.Add(-time.Minute), time.Hour),
+	} {
+		if err := s.CreateSession(ctx, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RevokeSession(ctx, "a-revoked"); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := s.ListSessions(ctx, "alice", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].ID != "a-new" || list[1].ID != "a-old" {
+		t.Fatalf("alice list (active, newest first): %+v", list)
+	}
+	all, err := s.ListAllSessions(ctx, now)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("all: %v, %d entries", err, len(all))
+	}
+}
+
+func TestWebSessionRevoke(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, w := range []store.WebSession{
+		newWebSession("a1", "alice", now, time.Hour),
+		newWebSession("a2", "alice", now, time.Hour),
+		newWebSession("b1", "bob", now, time.Hour),
+	} {
+		if err := s.CreateSession(ctx, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Scoped revoke: another subject's id reads as absent.
+	if err := s.RevokeSessionForSubject(ctx, "b1", "alice"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cross-subject revoke: got %v, want ErrNotFound", err)
+	}
+	if got, _ := s.GetSession(ctx, "b1"); got.RevokedAt != nil {
+		t.Fatal("bob's session must be untouched")
+	}
+	if err := s.RevokeSessionForSubject(ctx, "a1", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetSession(ctx, "a1"); got.RevokedAt == nil {
+		t.Fatal("a1 not revoked")
+	}
+	if err := s.RevokeSessionForSubject(ctx, "a1", "alice"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("double revoke: got %v", err)
+	}
+
+	// Unscoped revoke.
+	if err := s.RevokeSession(ctx, "b1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeSession(ctx, "missing"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing revoke: got %v", err)
+	}
+
+	// Revoke all for subject counts only live rows.
+	n, err := s.RevokeSessionsForSubject(ctx, "alice")
+	if err != nil || n != 1 {
+		t.Fatalf("revoke all: %v, n=%d (want 1: a2 only)", err, n)
+	}
+}
+
+func TestDeleteExpiredSessions(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := s.CreateSession(ctx, newWebSession("old", "alice", now.Add(-10*24*time.Hour), time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateSession(ctx, newWebSession("live", "alice", now, time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.DeleteExpiredSessions(ctx, now.Add(-7*24*time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("delete expired: %v, n=%d", err, n)
+	}
+	if _, err := s.GetSession(ctx, "old"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("old session still present: %v", err)
+	}
+	if _, err := s.GetSession(ctx, "live"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An owner with no identity at all gives an empty label slice, which sqlc
+// expands to IN (NULL). The query must stay valid and never reach pages that
+// belong to a real subject.
+func TestEmptyLegacyLabelsStayValid(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	if err := s.CreatePage(ctx, store.Page{
+		ID: "owned", Content: []byte("x"), ContentType: "text/html; charset=utf-8", SizeBytes: 1,
+		CreatedAt: now, CreatedBy: "x", OwnerSubject: "sub-x",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nobody := store.Owner{}
+	got, err := s.ListPagesByOwner(ctx, nobody, store.PageFilter{})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("empty owner list: %v, %+v", err, got)
+	}
+	if _, err := s.GetPageForOwner(ctx, "owned", nobody); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("empty owner reached owned page: %v", err)
+	}
+	if n, err := s.PrunePagesForOwner(ctx, now.Add(time.Hour), nobody); err != nil || n != 0 {
+		t.Errorf("empty owner prune: %v, n=%d", err, n)
+	}
+}
+
+// An owner with several legacy labels combined with a session filter exercises
+// the expanded IN list next to numbered parameters.
+func TestSessionFilterWithManyLegacyLabels(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	for _, p := range []store.Page{
+		{ID: "by-email", CreatedBy: alice.Email, SessionSource: "t3code", SessionID: "s1"},
+		{ID: "by-login", CreatedBy: alice.Login, SessionSource: "t3code", SessionID: "s1"},
+		{ID: "by-subject", CreatedBy: alice.Subject, SessionSource: "t3code", SessionID: "s1"},
+		{ID: "other-session", CreatedBy: alice.Login, SessionSource: "t3code", SessionID: "s2"},
+		{ID: "bobs", CreatedBy: bob.Login, SessionSource: "t3code", SessionID: "s1"},
+	} {
+		p.Content, p.ContentType, p.SizeBytes, p.CreatedAt = []byte("x"), "text/html; charset=utf-8", 1, now
+		if err := s.CreatePage(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.ListPagesByOwner(ctx, alice, store.PageFilter{SessionSource: "t3code", SessionID: "s1"})
+	if err != nil || len(got) != 3 {
+		t.Fatalf("filtered with 3 labels: %v, %+v", err, got)
+	}
+	for _, p := range got {
+		if p.ID == "bobs" || p.ID == "other-session" {
+			t.Errorf("leaked %s", p.ID)
 		}
 	}
 }

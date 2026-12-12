@@ -31,6 +31,7 @@ linters:
     generated: lax
     paths:
       - gen
+      - internal/store/db
     rules:
       # Table-driven tests routinely ignore errors on purpose.
       - path: _test\.go
@@ -43,3 +44,4 @@ formatters:
     generated: lax
     paths:
       - gen
+      - internal/store/db

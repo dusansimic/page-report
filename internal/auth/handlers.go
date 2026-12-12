@@ -15,7 +15,7 @@ const nextCookie = "pr_next"
 // the root handler.
 func Handlers(m *SessionManager, allow *Allowlist) http.Handler {
 	mux := http.NewServeMux()
-	secure := m.Store.Options != nil && m.Store.Options.Secure
+	secure := m.Secure()
 
 	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {
 		if next := sanitizeNext(r.URL.Query().Get("next")); next != "" {

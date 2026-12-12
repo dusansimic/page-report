@@ -17,9 +17,11 @@ listen_addr: ":8080"
 base_url: "https://reports.example.com"
 
 # Path to the SQLite database file. Env: PR_DB_PATH. Default "page-report.db".
+# Migrations are applied automatically at startup.
 db_path: "/data/page-report.db"
 
-# Secret for signing session cookies, at least 32 bytes.
+# Secret for signing the short-lived OAuth state cookie (pr_oauth), at least
+# 32 bytes. Web sessions themselves live in the database.
 # Env: PR_SESSION_SECRET. Generate with: openssl rand -hex 32
 session_secret: "change-me-to-32-plus-random-bytes!!"
 
@@ -50,6 +52,12 @@ provider: "github"
 allowlist:
   - "alice"
   - "bob"
+
+# Identities (same format as allowlist) that may list and revoke other users'
+# web sessions. Admins must also be on the allowlist. Optional.
+# Env: PR_ADMINS as a comma-separated string ("alice").
+admins:
+  - "alice"
 
 # GitHub OAuth app credentials (used when provider: github).
 # The app's Authorization callback URL must be <base_url>/auth/callback.

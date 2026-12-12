@@ -59,6 +59,68 @@ func (t tokenStore) TouchToken(ctx context.Context, id string, at time.Time) err
 	return t.st.TouchToken(ctx, id, at)
 }
 
+// sessionStore adapts store.Store to auth.SessionStore, for the same reason as
+// tokenStore.
+type sessionStore struct {
+	st store.Store
+}
+
+func (s sessionStore) CreateSession(ctx context.Context, r auth.SessionRecord) error {
+	return s.st.CreateSession(ctx, store.WebSession{
+		ID: r.ID, SecretHash: r.SecretHash, Subject: r.Subject, Email: r.Email,
+		Login: r.Login, CreatedAt: r.CreatedAt, AuthTime: r.AuthTime,
+		LastSeenAt: r.LastSeenAt, ExpiresAt: r.ExpiresAt, UserAgent: r.UserAgent,
+	})
+}
+
+func (s sessionStore) GetSession(ctx context.Context, id string) (auth.SessionRecord, error) {
+	w, err := s.st.GetSession(ctx, id)
+	if err != nil {
+		return auth.SessionRecord{}, err
+	}
+	return auth.SessionRecord{
+		ID: w.ID, SecretHash: w.SecretHash, Subject: w.Subject, Email: w.Email,
+		Login: w.Login, CreatedAt: w.CreatedAt, AuthTime: w.AuthTime,
+		LastSeenAt: w.LastSeenAt, ExpiresAt: w.ExpiresAt, UserAgent: w.UserAgent,
+		RevokedAt: w.RevokedAt,
+	}, nil
+}
+
+func (s sessionStore) TouchSession(ctx context.Context, id string, at time.Time) error {
+	return s.st.TouchSession(ctx, id, at)
+}
+
+func (s sessionStore) RevokeSession(ctx context.Context, id string) error {
+	return s.st.RevokeSession(ctx, id)
+}
+
+// sessionRetention is how long an expired session row is kept before cleanup,
+// so a recently expired login can still be looked at.
+const sessionRetention = 7 * 24 * time.Hour
+
+// cleanupSessions deletes long-expired session rows every hour until ctx ends.
+func cleanupSessions(ctx context.Context, st store.Store) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := st.DeleteExpiredSessions(ctx, time.Now().Add(-sessionRetention))
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Printf("session cleanup: %v", err)
+				}
+				continue
+			}
+			if n > 0 {
+				log.Printf("session cleanup: deleted %d expired sessions", n)
+			}
+		}
+	}
+}
+
 func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)
@@ -82,25 +144,27 @@ func run() error {
 		return err
 	}
 
-	st, err := store.Open(cfg.DBPath)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// CLI credentials are minted by this server, so bearer validation is a
 	// local lookup: there is no call out to the identity provider on the
 	// request path. The provider is only involved in human web login.
 	validator := auth.NewStoreValidator(tokenStore{st: st})
 
-	sessions := auth.NewSessionManager(cfg)
-	if err := auth.SetupGoth(cfg, sessions); err != nil {
+	sessions := auth.NewSessionManager(cfg, sessionStore{st: st})
+	if err := auth.SetupGoth(cfg); err != nil {
 		return err
 	}
 	allow := auth.NewAllowlist(cfg.Allowlist)
+
+	go cleanupSessions(ctx, st)
 
 	srv := server.New(cfg, st, validator, allow, sessions, auth.Handlers(sessions, allow))
 

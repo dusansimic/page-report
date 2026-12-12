@@ -9,28 +9,31 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/dusan/page-report/internal/store/db"
 )
 
 type sqliteStore struct {
 	db *sql.DB
+	q  *db.Queries
 }
 
 // Open opens (creating if needed) the SQLite database at path, applies
 // pending migrations, and returns a Store.
-func Open(path string) (Store, error) {
+func Open(ctx context.Context, path string) (Store, error) {
 	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", path)
-	db, err := sql.Open("sqlite", dsn)
+	sdb, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
 	// A single connection sidesteps SQLITE_BUSY between concurrent writers.
-	db.SetMaxOpenConns(1)
+	sdb.SetMaxOpenConns(1)
 
-	if err := Migrate(db); err != nil {
-		db.Close()
+	if err := Migrate(ctx, sdb); err != nil {
+		sdb.Close()
 		return nil, err
 	}
-	return &sqliteStore{db: db}, nil
+	return &sqliteStore{db: sdb, q: db.New(sdb)}, nil
 }
 
 // IsDuplicateID reports whether err came from inserting an already-used id.
@@ -38,35 +41,49 @@ func IsDuplicateID(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: pages.id")
 }
 
-// ownerClause builds the SQL predicate matching pages owned by o, together
-// with its arguments. Rows carrying an owner_subject match on it directly;
-// rows predating that column, whose owner_subject is the empty string, fall
-// back to their created_by label — which is why a non-empty email and login
-// are matched too.
-func ownerClause(o Owner) (string, []any) {
-	args := []any{o.Subject}
-	var legacy []any
+// legacyLabels returns the non-empty values of o's email, login and subject.
+// Rows predating the owner_subject column carry only a created_by label, so
+// those are what they are matched against. An empty result expands to
+// `IN (NULL)`, which matches nothing: an owner with only a subject matches
+// legacy rows by nothing.
+func legacyLabels(o Owner) []string {
+	labels := []string{}
 	for _, v := range []string{o.Email, o.Login, o.Subject} {
 		if v != "" {
-			legacy = append(legacy, v)
+			labels = append(labels, v)
 		}
 	}
-	if len(legacy) == 0 {
-		return "owner_subject = ?", args
+	return labels
+}
+
+// Timestamps are stored as unix seconds (INTEGER); NULL means unset.
+
+func unix(t time.Time) int64 { return t.Unix() }
+
+func fromUnix(n int64) time.Time { return time.Unix(n, 0).UTC() }
+
+func nullUnix(t *time.Time) sql.NullInt64 {
+	if t == nil {
+		return sql.NullInt64{}
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(legacy)), ",")
-	args = append(args, legacy...)
-	return fmt.Sprintf("(owner_subject = ? OR (owner_subject = '' AND created_by IN (%s)))",
-		placeholders), args
+	return sql.NullInt64{Int64: t.Unix(), Valid: true}
+}
+
+func timePtr(n sql.NullInt64) *time.Time {
+	if !n.Valid {
+		return nil
+	}
+	t := fromUnix(n.Int64)
+	return &t
 }
 
 func (s *sqliteStore) CreatePage(ctx context.Context, p Page) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO pages (id, title, content, content_type, size_bytes, created_at, created_by, owner_subject,
-		 session_source, session_id, session_title)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Title, p.Content, p.ContentType, p.SizeBytes, p.CreatedAt.Unix(),
-		p.CreatedBy, p.OwnerSubject, p.SessionSource, p.SessionID, p.SessionTitle)
+	err := s.q.CreatePage(ctx, db.CreatePageParams{
+		ID: p.ID, Title: p.Title, Content: p.Content, ContentType: p.ContentType,
+		SizeBytes: p.SizeBytes, CreatedAt: unix(p.CreatedAt), CreatedBy: p.CreatedBy,
+		OwnerSubject: p.OwnerSubject, SessionSource: p.SessionSource,
+		SessionID: p.SessionID, SessionTitle: p.SessionTitle,
+	})
 	if err != nil {
 		return fmt.Errorf("create page %s: %w", p.ID, err)
 	}
@@ -74,94 +91,91 @@ func (s *sqliteStore) CreatePage(ctx context.Context, p Page) error {
 }
 
 func (s *sqliteStore) GetPage(ctx context.Context, id string) (Page, error) {
-	return s.getPage(ctx, `SELECT id, title, content, content_type, size_bytes, created_at,
-		created_by, owner_subject, session_source, session_id, session_title FROM pages WHERE id = ?`, id)
-}
-
-func (s *sqliteStore) GetPageForOwner(ctx context.Context, id string, o Owner) (Page, error) {
-	clause, args := ownerClause(o)
-	query := `SELECT id, title, content, content_type, size_bytes, created_at,
-		created_by, owner_subject, session_source, session_id, session_title FROM pages WHERE id = ? AND ` + clause
-	return s.getPage(ctx, query, append([]any{id}, args...)...)
-}
-
-func (s *sqliteStore) getPage(ctx context.Context, query string, args ...any) (Page, error) {
-	var p Page
-	var createdAt int64
-	err := s.db.QueryRowContext(ctx, query, args...).
-		Scan(&p.ID, &p.Title, &p.Content, &p.ContentType, &p.SizeBytes, &createdAt,
-			&p.CreatedBy, &p.OwnerSubject, &p.SessionSource, &p.SessionID, &p.SessionTitle)
+	row, err := s.q.GetPage(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Page{}, ErrNotFound
 	}
 	if err != nil {
 		return Page{}, fmt.Errorf("get page: %w", err)
 	}
-	p.CreatedAt = time.Unix(createdAt, 0).UTC()
-	return p, nil
+	return pageFromRow(row), nil
+}
+
+func (s *sqliteStore) GetPageForOwner(ctx context.Context, id string, o Owner) (Page, error) {
+	row, err := s.q.GetPageForOwner(ctx, db.GetPageForOwnerParams{
+		ID: id, Subject: o.Subject, LegacyLabels: legacyLabels(o),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Page{}, ErrNotFound
+	}
+	if err != nil {
+		return Page{}, fmt.Errorf("get page: %w", err)
+	}
+	return pageFromRow(row), nil
 }
 
 func (s *sqliteStore) ListPagesByOwner(ctx context.Context, o Owner, f PageFilter) ([]Page, error) {
-	clause, args := ownerClause(o)
-	if f.SessionSource != "" || f.SessionID != "" {
-		clause += " AND session_source = ? AND session_id = ?"
-		args = append(args, f.SessionSource, f.SessionID)
-	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, title, content_type, size_bytes, created_at, created_by, owner_subject,
-		 session_source, session_id, session_title
-		 FROM pages WHERE `+clause+` ORDER BY created_at DESC, id`, args...)
+	rows, err := s.q.ListPagesByOwner(ctx, db.ListPagesByOwnerParams{
+		Subject:         o.Subject,
+		LegacyLabels:    legacyLabels(o),
+		FilterBySession: f.SessionSource != "" || f.SessionID != "",
+		SessionSource:   f.SessionSource,
+		SessionID:       f.SessionID,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("list pages: %w", err)
 	}
-	defer rows.Close()
-
 	var pages []Page
-	for rows.Next() {
-		var p Page
-		var createdAt int64
-		if err := rows.Scan(&p.ID, &p.Title, &p.ContentType, &p.SizeBytes, &createdAt,
-			&p.CreatedBy, &p.OwnerSubject, &p.SessionSource, &p.SessionID, &p.SessionTitle); err != nil {
-			return nil, fmt.Errorf("scan page: %w", err)
-		}
-		p.CreatedAt = time.Unix(createdAt, 0).UTC()
-		pages = append(pages, p)
+	for _, r := range rows {
+		pages = append(pages, Page{
+			ID: r.ID, Title: r.Title, ContentType: r.ContentType, SizeBytes: r.SizeBytes,
+			CreatedAt: fromUnix(r.CreatedAt), CreatedBy: r.CreatedBy, OwnerSubject: r.OwnerSubject,
+			SessionSource: r.SessionSource, SessionID: r.SessionID, SessionTitle: r.SessionTitle,
+		})
 	}
-	return pages, rows.Err()
+	return pages, nil
 }
 
 func (s *sqliteStore) DeletePageForOwner(ctx context.Context, id string, o Owner) error {
-	clause, args := ownerClause(o)
-	res, err := s.db.ExecContext(ctx, `DELETE FROM pages WHERE id = ? AND `+clause,
-		append([]any{id}, args...)...)
+	n, err := s.q.DeletePageForOwner(ctx, db.DeletePageForOwnerParams{
+		ID: id, Subject: o.Subject, LegacyLabels: legacyLabels(o),
+	})
 	if err != nil {
 		return fmt.Errorf("delete page %s: %w", id, err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		return ErrNotFound
 	}
 	return nil
 }
 
 func (s *sqliteStore) PrunePagesForOwner(ctx context.Context, cutoff time.Time, o Owner) (int64, error) {
-	clause, args := ownerClause(o)
-	res, err := s.db.ExecContext(ctx, `DELETE FROM pages WHERE created_at < ? AND `+clause,
-		append([]any{cutoff.Unix()}, args...)...)
+	n, err := s.q.PrunePagesForOwner(ctx, db.PrunePagesForOwnerParams{
+		Cutoff: unix(cutoff), Subject: o.Subject, LegacyLabels: legacyLabels(o),
+	})
 	if err != nil {
 		return 0, fmt.Errorf("prune pages: %w", err)
 	}
-	return res.RowsAffected()
+	return n, nil
+}
+
+func pageFromRow(r db.Page) Page {
+	return Page{
+		ID: r.ID, Title: r.Title, Content: r.Content, ContentType: r.ContentType,
+		SizeBytes: r.SizeBytes, CreatedAt: fromUnix(r.CreatedAt), CreatedBy: r.CreatedBy,
+		OwnerSubject: r.OwnerSubject, SessionSource: r.SessionSource,
+		SessionID: r.SessionID, SessionTitle: r.SessionTitle,
+	}
 }
 
 // --- tokens ---
 
 func (s *sqliteStore) CreateToken(ctx context.Context, t Token) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO api_tokens (id, name, token_hash, owner_subject, owner_login, owner_email,
-			created_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Name, t.Hash, t.OwnerSubject, t.OwnerLogin, t.OwnerEmail,
-		t.CreatedAt.Unix(), unixPtr(t.ExpiresAt))
+	err := s.q.CreateToken(ctx, db.CreateTokenParams{
+		ID: t.ID, Name: t.Name, TokenHash: t.Hash, OwnerSubject: t.OwnerSubject,
+		OwnerLogin: t.OwnerLogin, OwnerEmail: t.OwnerEmail,
+		CreatedAt: unix(t.CreatedAt), ExpiresAt: nullUnix(t.ExpiresAt),
+	})
 	if err != nil {
 		return fmt.Errorf("create token %s: %w", t.ID, err)
 	}
@@ -169,123 +183,191 @@ func (s *sqliteStore) CreateToken(ctx context.Context, t Token) error {
 }
 
 func (s *sqliteStore) GetToken(ctx context.Context, id string) (Token, error) {
-	rows, err := s.db.QueryContext(ctx, tokenSelect+` WHERE id = ?`, id)
-	if err != nil {
-		return Token{}, fmt.Errorf("get token %s: %w", id, err)
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return Token{}, fmt.Errorf("get token %s: %w", id, err)
-		}
+	row, err := s.q.GetToken(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
 		return Token{}, ErrNotFound
 	}
-	t, err := scanToken(rows)
 	if err != nil {
 		return Token{}, fmt.Errorf("get token %s: %w", id, err)
 	}
-	return t, nil
+	return tokenFromRow(row), nil
 }
 
 func (s *sqliteStore) ListTokensByOwner(ctx context.Context, subject string) ([]Token, error) {
-	rows, err := s.db.QueryContext(ctx,
-		tokenSelect+` WHERE owner_subject = ? ORDER BY created_at DESC, id`, subject)
+	rows, err := s.q.ListTokensByOwner(ctx, subject)
 	if err != nil {
 		return nil, fmt.Errorf("list tokens: %w", err)
 	}
-	defer rows.Close()
-
 	var tokens []Token
-	for rows.Next() {
-		t, err := scanToken(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan token: %w", err)
-		}
-		tokens = append(tokens, t)
+	for _, r := range rows {
+		tokens = append(tokens, tokenFromRow(r))
 	}
-	return tokens, rows.Err()
+	return tokens, nil
 }
 
 func (s *sqliteStore) UpdateTokenHash(ctx context.Context, id, subject, hash string) error {
-	// Clearing revoked_at and last_used_at makes a rotated token read as the
-	// fresh credential it is, rather than inheriting the old one's history.
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE api_tokens SET token_hash = ?, revoked_at = NULL, last_used_at = NULL
-		 WHERE id = ? AND owner_subject = ?`, hash, id, subject)
+	n, err := s.q.UpdateTokenHash(ctx, db.UpdateTokenHashParams{
+		TokenHash: hash, ID: id, Subject: subject,
+	})
 	if err != nil {
 		return fmt.Errorf("rotate token %s: %w", id, err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		return ErrNotFound
 	}
 	return nil
 }
 
 func (s *sqliteStore) RevokeToken(ctx context.Context, id, subject string) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND owner_subject = ? AND revoked_at IS NULL`,
-		time.Now().UTC().Unix(), id, subject)
+	now := time.Now().UTC()
+	n, err := s.q.RevokeToken(ctx, db.RevokeTokenParams{
+		RevokedAt: sql.NullInt64{Int64: now.Unix(), Valid: true}, ID: id, Subject: subject,
+	})
 	if err != nil {
 		return fmt.Errorf("revoke token %s: %w", id, err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		return ErrNotFound
 	}
 	return nil
 }
 
 func (s *sqliteStore) DeleteToken(ctx context.Context, id, subject string) error {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM api_tokens WHERE id = ? AND owner_subject = ?`, id, subject)
+	n, err := s.q.DeleteToken(ctx, db.DeleteTokenParams{ID: id, Subject: subject})
 	if err != nil {
 		return fmt.Errorf("delete token %s: %w", id, err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		return ErrNotFound
 	}
 	return nil
 }
 
 func (s *sqliteStore) TouchToken(ctx context.Context, id string, at time.Time) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, at.Unix(), id)
-	if err != nil {
+	if err := s.q.TouchToken(ctx, db.TouchTokenParams{LastUsedAt: sql.NullInt64{Int64: at.Unix(), Valid: true}, ID: id}); err != nil {
 		return fmt.Errorf("touch token %s: %w", id, err)
 	}
 	return nil
 }
 
-const tokenSelect = `SELECT id, name, token_hash, owner_subject, owner_login, owner_email,
-	created_at, last_used_at, expires_at, revoked_at FROM api_tokens`
-
-func scanToken(rows *sql.Rows) (Token, error) {
-	var t Token
-	var createdAt int64
-	var lastUsed, expires, revoked sql.NullInt64
-	if err := rows.Scan(&t.ID, &t.Name, &t.Hash, &t.OwnerSubject, &t.OwnerLogin, &t.OwnerEmail,
-		&createdAt, &lastUsed, &expires, &revoked); err != nil {
-		return Token{}, err
+func tokenFromRow(r db.ApiToken) Token {
+	return Token{
+		ID: r.ID, Name: r.Name, Hash: r.TokenHash, OwnerSubject: r.OwnerSubject,
+		OwnerLogin: r.OwnerLogin, OwnerEmail: r.OwnerEmail, CreatedAt: fromUnix(r.CreatedAt),
+		LastUsedAt: timePtr(r.LastUsedAt), ExpiresAt: timePtr(r.ExpiresAt), RevokedAt: timePtr(r.RevokedAt),
 	}
-	t.CreatedAt = time.Unix(createdAt, 0).UTC()
-	t.LastUsedAt = timePtr(lastUsed)
-	t.ExpiresAt = timePtr(expires)
-	t.RevokedAt = timePtr(revoked)
-	return t, nil
 }
 
-func timePtr(n sql.NullInt64) *time.Time {
-	if !n.Valid {
-		return nil
+// --- web sessions ---
+
+func (s *sqliteStore) CreateSession(ctx context.Context, w WebSession) error {
+	err := s.q.CreateSession(ctx, db.CreateSessionParams{
+		ID: w.ID, SecretHash: w.SecretHash, Subject: w.Subject, Email: w.Email,
+		Login: w.Login, CreatedAt: unix(w.CreatedAt), AuthTime: unix(w.AuthTime),
+		LastSeenAt: unix(w.LastSeenAt), ExpiresAt: unix(w.ExpiresAt), UserAgent: w.UserAgent,
+	})
+	if err != nil {
+		return fmt.Errorf("create session %s: %w", w.ID, err)
 	}
-	t := time.Unix(n.Int64, 0).UTC()
-	return &t
+	return nil
 }
 
-func unixPtr(t *time.Time) any {
-	if t == nil {
-		return nil
+func (s *sqliteStore) GetSession(ctx context.Context, id string) (WebSession, error) {
+	row, err := s.q.GetSession(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WebSession{}, ErrNotFound
 	}
-	return t.Unix()
+	if err != nil {
+		return WebSession{}, fmt.Errorf("get session: %w", err)
+	}
+	return sessionFromRow(row), nil
+}
+
+func (s *sqliteStore) TouchSession(ctx context.Context, id string, at time.Time) error {
+	if err := s.q.TouchSession(ctx, db.TouchSessionParams{LastSeenAt: unix(at), ID: id}); err != nil {
+		return fmt.Errorf("touch session %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *sqliteStore) ListSessions(ctx context.Context, subject string, now time.Time) ([]WebSession, error) {
+	rows, err := s.q.ListActiveSessionsBySubject(ctx, db.ListActiveSessionsBySubjectParams{
+		Subject: subject, Now: unix(now),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	return sessionsFromRows(rows), nil
+}
+
+func (s *sqliteStore) ListAllSessions(ctx context.Context, now time.Time) ([]WebSession, error) {
+	rows, err := s.q.ListActiveSessions(ctx, unix(now))
+	if err != nil {
+		return nil, fmt.Errorf("list all sessions: %w", err)
+	}
+	return sessionsFromRows(rows), nil
+}
+
+func (s *sqliteStore) RevokeSession(ctx context.Context, id string) error {
+	now := time.Now().UTC()
+	n, err := s.q.RevokeSession(ctx, db.RevokeSessionParams{RevokedAt: sql.NullInt64{Int64: now.Unix(), Valid: true}, ID: id})
+	if err != nil {
+		return fmt.Errorf("revoke session %s: %w", id, err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *sqliteStore) RevokeSessionForSubject(ctx context.Context, id, subject string) error {
+	now := time.Now().UTC()
+	n, err := s.q.RevokeSessionForSubject(ctx, db.RevokeSessionForSubjectParams{
+		RevokedAt: sql.NullInt64{Int64: now.Unix(), Valid: true}, ID: id, Subject: subject,
+	})
+	if err != nil {
+		return fmt.Errorf("revoke session %s: %w", id, err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *sqliteStore) RevokeSessionsForSubject(ctx context.Context, subject string) (int64, error) {
+	now := time.Now().UTC()
+	n, err := s.q.RevokeSessionsForSubject(ctx, db.RevokeSessionsForSubjectParams{
+		RevokedAt: sql.NullInt64{Int64: now.Unix(), Valid: true}, Subject: subject,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("revoke sessions: %w", err)
+	}
+	return n, nil
+}
+
+func (s *sqliteStore) DeleteExpiredSessions(ctx context.Context, before time.Time) (int64, error) {
+	n, err := s.q.DeleteExpiredSessions(ctx, unix(before))
+	if err != nil {
+		return 0, fmt.Errorf("delete expired sessions: %w", err)
+	}
+	return n, nil
+}
+
+func sessionFromRow(r db.WebSession) WebSession {
+	return WebSession{
+		ID: r.ID, SecretHash: r.SecretHash, Subject: r.Subject, Email: r.Email,
+		Login: r.Login, CreatedAt: fromUnix(r.CreatedAt), AuthTime: fromUnix(r.AuthTime),
+		LastSeenAt: fromUnix(r.LastSeenAt), ExpiresAt: fromUnix(r.ExpiresAt),
+		UserAgent: r.UserAgent, RevokedAt: timePtr(r.RevokedAt),
+	}
+}
+
+func sessionsFromRows(rows []db.WebSession) []WebSession {
+	var out []WebSession
+	for _, r := range rows {
+		out = append(out, sessionFromRow(r))
+	}
+	return out
 }
 
 func (s *sqliteStore) Ping(ctx context.Context) error {

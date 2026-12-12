@@ -25,6 +25,7 @@ type Server struct {
 	store      store.Store
 	validator  auth.TokenValidator
 	allow      *auth.Allowlist
+	admins     *auth.Allowlist
 	sessions   SessionReader
 	authRoutes http.Handler
 	spa        *spaHandler
@@ -37,6 +38,7 @@ func New(cfg *config.Config, st store.Store, validator auth.TokenValidator,
 		store:      st,
 		validator:  validator,
 		allow:      allow,
+		admins:     auth.NewAllowlist(cfg.Admins),
 		sessions:   sessions,
 		authRoutes: authRoutes,
 		spa:        newSPAHandler(),

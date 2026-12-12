@@ -34,10 +34,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v7
+      # Only Go is needed: the CLI does not embed the SPA. All four legs
+      # cross-compile on the Linux runner, so the same locked toolchain is used.
+      - uses: jdx/mise-action@v5
         with:
-          go-version-file: go.mod
-          cache: true
+          version: 2026.11.14
+          install_args: go
 
       # The commit timestamp, not wall-clock: wall-clock differs per matrix leg
       # and per re-run, which would make the four tarballs of one release
@@ -66,9 +68,10 @@ jobs:
           GOOS: ${{ matrix.goos }}
         run: |
           set -eu
-          if ! go version -m dist/page-report | grep -q 'CGO_ENABLED=0'; then
+          info="$(go version -m dist/page-report)"
+          if ! grep -q 'CGO_ENABLED=0' <<<"$info"; then
             echo "::error::dist/page-report was not built with CGO_ENABLED=0"
-            go version -m dist/page-report
+            echo "$info"
             exit 1
           fi
           if [ "$GOOS" = linux ]; then

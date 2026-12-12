@@ -1,5 +1,5 @@
 import { NavLink, Outlet, Link } from "react-router";
-import { FileText, KeyRound } from "lucide-react";
+import { FileText, KeyRound, MonitorSmartphone } from "lucide-react";
 
 import { useSession, isSignedIn } from "@/hooks/session";
 import { buttonVariants } from "@/components/ui/button";
@@ -26,6 +26,9 @@ export function Layout() {
               </NavItem>
               <NavItem to="/tokens" icon={<KeyRound />}>
                 Tokens
+              </NavItem>
+              <NavItem to="/sessions" icon={<MonitorSmartphone />}>
+                Sessions
               </NavItem>
             </nav>
           )}

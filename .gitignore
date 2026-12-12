@@ -12,3 +12,7 @@ config.yml
 web/app/node_modules/
 web/app/dist/*
 !web/app/dist/.gitkeep
+
+# mise local overrides
+mise.local.toml
+mise.local.lock

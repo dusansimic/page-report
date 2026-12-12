@@ -32,6 +32,7 @@ const (
 )
 
 type authTimeKey struct{}
+type sessionIDKey struct{}
 
 // dashboardService implements pagereportv1connect.DashboardServiceHandler.
 type dashboardService struct {
@@ -67,6 +68,7 @@ func (s *Server) guardDashboard(h http.Handler) http.Handler {
 		if sess, ok := s.sessions.Get(r); ok && s.allow.Match(sess.Identity) {
 			ctx = context.WithValue(ctx, identityKey{}, sess.Identity)
 			ctx = context.WithValue(ctx, authTimeKey{}, sess.AuthTime)
+			ctx = context.WithValue(ctx, sessionIDKey{}, sess.ID)
 		}
 		h.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -125,6 +127,7 @@ func (d *dashboardService) GetSession(
 		resp.AvatarUrl = "https://avatars.githubusercontent.com/" + identity.Login
 	}
 	resp.AuthIsFresh = d.requireFreshAuth(ctx) == nil
+	resp.IsAdmin = d.s.isAdmin(identity)
 	return connect.NewResponse(resp), nil
 }
 
@@ -323,6 +326,95 @@ func tokenMeta(t store.Token) *pagereportv1.TokenMeta {
 		m.ExpiresAt = t.ExpiresAt.Unix()
 	}
 	return m
+}
+
+// isAdmin reports whether the identity is on both the allowlist and the admins
+// list. guardDashboard only sets an identity when allowlisted, but the check is
+// repeated so the property does not depend on that.
+func (s *Server) isAdmin(id auth.Identity) bool {
+	return s.allow.Match(id) && s.admins.Match(id)
+}
+
+func (d *dashboardService) ListSessions(
+	ctx context.Context,
+	req *connect.Request[pagereportv1.DashboardServiceListSessionsRequest],
+) (*connect.Response[pagereportv1.DashboardServiceListSessionsResponse], error) {
+	identity, err := requireSession(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	var rows []store.WebSession
+	if req.Msg.GetAll() && d.s.isAdmin(identity) {
+		rows, err = d.s.store.ListAllSessions(ctx, now)
+	} else {
+		// A non-admin asking for all gets their own, not an error: the flag
+		// is a request, and the answer is bounded by what the caller may see.
+		rows, err = d.s.store.ListSessions(ctx, identity.Subject, now)
+	}
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	current, _ := ctx.Value(sessionIDKey{}).(string)
+	resp := &pagereportv1.DashboardServiceListSessionsResponse{}
+	for _, w := range rows {
+		resp.Sessions = append(resp.Sessions, &pagereportv1.WebSessionMeta{
+			Id:         w.ID,
+			Subject:    w.Subject,
+			Email:      w.Email,
+			Login:      w.Login,
+			CreatedAt:  w.CreatedAt.Unix(),
+			AuthTime:   w.AuthTime.Unix(),
+			LastSeenAt: w.LastSeenAt.Unix(),
+			ExpiresAt:  w.ExpiresAt.Unix(),
+			UserAgent:  w.UserAgent,
+			Current:    w.ID == current,
+		})
+	}
+	return connect.NewResponse(resp), nil
+}
+
+func (d *dashboardService) RevokeSession(
+	ctx context.Context,
+	req *connect.Request[pagereportv1.DashboardServiceRevokeSessionRequest],
+) (*connect.Response[pagereportv1.DashboardServiceRevokeSessionResponse], error) {
+	identity, err := requireSession(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if d.s.isAdmin(identity) {
+		err = d.s.store.RevokeSession(ctx, req.Msg.GetId())
+	} else {
+		err = d.s.store.RevokeSessionForSubject(ctx, req.Msg.GetId(), identity.Subject)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		// Not PermissionDenied: someone else's session must be
+		// indistinguishable from one that does not exist.
+		return nil, connect.NewError(connect.CodeNotFound, err)
+	}
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	return connect.NewResponse(&pagereportv1.DashboardServiceRevokeSessionResponse{}), nil
+}
+
+func (d *dashboardService) RevokeAllSessions(
+	ctx context.Context,
+	req *connect.Request[pagereportv1.DashboardServiceRevokeAllSessionsRequest],
+) (*connect.Response[pagereportv1.DashboardServiceRevokeAllSessionsResponse], error) {
+	identity, err := requireSession(ctx)
+	if err != nil {
+		return nil, err
+	}
+	subject := req.Msg.GetSubject()
+	if subject == "" || (subject != identity.Subject && !d.s.isAdmin(identity)) {
+		return nil, connect.NewError(connect.CodeNotFound, store.ErrNotFound)
+	}
+	n, err := d.s.store.RevokeSessionsForSubject(ctx, subject)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	return connect.NewResponse(&pagereportv1.DashboardServiceRevokeAllSessionsResponse{Revoked: n}), nil
 }
 
 // compile-time check that the service satisfies the generated interface.

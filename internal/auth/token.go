@@ -120,8 +120,7 @@ type TokenStore interface {
 }
 
 // touchInterval throttles last_used_at writes. Without it every authenticated
-// request would issue an UPDATE against a single-connection SQLite database
-// purely for a display field.
+// request would issue an UPDATE purely for a display field.
 const touchInterval = time.Minute
 
 // StoreValidator authenticates CLI bearer tokens against the token table. It

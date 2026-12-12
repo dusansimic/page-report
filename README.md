@@ -38,14 +38,16 @@ Report HTML is attacker-controlled by assumption and is quarantined by a
 ```sh
 BASE_DOMAIN=reports.example.org
 PR_BASE_URL=https://reports.example.org
-PR_SESSION_SECRET=<32+ random bytes>
+PR_SESSION_SECRET=<32+ random bytes>    # e.g. openssl rand -hex 32
 PR_PROVIDER=github                     # or oidc
 PR_ALLOWLIST=your-github-login
+PR_ADMINS=your-github-login            # optional: may revoke all users' sessions
 PR_GITHUB_CLIENT_ID=...
 PR_GITHUB_CLIENT_SECRET=...
 ```
 
-3. `docker compose up --build -d`. Caddy terminates TLS.
+3. `docker compose up --build -d`. Caddy terminates TLS. The server applies
+   database migrations on start.
 4. Open `https://reports.example.org`, sign in, and create a CLI token on the
    **Tokens** page.
 
@@ -53,6 +55,7 @@ PR_GITHUB_CLIENT_SECRET=...
 
 Signing in lands you on `/dashboard`, which lists the reports you published:
 open, copy link, or delete. `/tokens` manages the credentials the CLI uses.
+`/sessions` lists your browser logins and revokes them.
 
 A token is displayed **once**, when it is created — only a hash is stored, so
 the server cannot show it again. If you lose one, rotate it. Rotating keeps the
@@ -230,16 +233,30 @@ see `config.example.yml` for the full commented reference.
 | `listen_addr` | `PR_LISTEN_ADDR` | `:8080` | bind address |
 | `base_url` | `PR_BASE_URL` | — | public base URL (everything is served here) |
 | `db_path` | `PR_DB_PATH` | `page-report.db` | SQLite file |
-| `session_secret` | `PR_SESSION_SECRET` | — | ≥32 bytes, signs session cookies |
+| `session_secret` | `PR_SESSION_SECRET` | — | ≥32 bytes, signs the OAuth state cookie (web sessions are stored in the database) |
 | `session_ttl` | `PR_SESSION_TTL` | `24h` | web session lifetime |
 | `max_upload_bytes` | `PR_MAX_UPLOAD_BYTES` | `5242880` | upload size cap |
 | `token_default_ttl` | `PR_TOKEN_DEFAULT_TTL` | `0` | expiry preselected for new tokens (`0` = never) |
 | `token_mint_reauth_window` | `PR_TOKEN_MINT_REAUTH_WINDOW` | `10m` | how fresh a session must be to mint a token (`0` disables) |
 | `provider` | `PR_PROVIDER` | — | `github` or `oidc`, for web login |
 | `allowlist` | `PR_ALLOWLIST` | — | emails / GitHub logins (comma-separated in env) |
+| `admins` | `PR_ADMINS` | — | emails / GitHub logins who may list and revoke all users' web sessions (comma-separated in env); must also be allowlisted |
 | `github.client_id/_secret` | `PR_GITHUB_CLIENT_ID/_SECRET` | — | GitHub OAuth app |
 | `oidc.issuer/client_id/client_secret` | `PR_OIDC_*` | — | OIDC client |
 | `dev` | `PR_DEV` | `false` | allow an http base URL locally |
+
+## Upgrading an existing install
+
+Start the new version on the existing data volume. The database upgrades by
+itself on start: older installs were migrated by golang-migrate, and the server
+adopts that history into goose (its current migration tool) before applying
+the new migrations. Pages and CLI tokens are kept. If the database is in a
+failed ("dirty") migration state, the server refuses to start and says so; fix
+or restore the database first.
+
+Everyone has to log in once after the upgrade: web sessions now live in the
+database, so old session cookies are invalid. Make a copy of the database
+file first if you want a safe way back.
 
 ## Upgrading from the two-domain layout
 
@@ -299,6 +316,14 @@ requests. It uses a separate service (`DashboardService`), authenticates with
 the session cookie, and requires a same-origin `Origin` header; no CORS handler
 is registered, so cross-origin callers fail their preflight.
 
+Web sessions are rows in the database, not signed cookies: `pr_session` holds
+`<id>.<secret>` and only `sha256(secret)` is stored. A session has an absolute
+lifetime (`session_ttl`), can be revoked from the **Sessions** page (logout
+revokes too), and is re-checked against the allowlist on every request. Admins
+(`admins`) can also list and revoke other users' sessions. CLI tokens are a
+separate credential: revoking web sessions does not revoke them, so revoke
+tokens on the **Tokens** page.
+
 Note that these three controls are **not layered behind an origin boundary**.
 An earlier version put reports on a second domain; that was collapsed
 deliberately, trading a boundary for a much simpler deployment on the grounds
@@ -309,10 +334,11 @@ Do not weaken them.
 ## Development
 
 ```sh
-go build ./... && go test -race ./...     # works without a Node toolchain
-pnpm --dir web/app install
-pnpm --dir web/app build                 # embed the dashboard into the binary
-buf lint && buf generate                 # after editing proto/
+mise install             # Go, Node, pnpm, buf, sqlc, linters (pinned in mise.lock)
+mise run build           # build the dashboard, then all Go packages
+mise run test            # Go tests (race detector, leaves two cores free)
+mise run lint            # Go, web, proto, shell and workflow checks
+mise run gen             # after editing proto/, migrations/ or internal/store/queries/
 ```
 
 `go build` works on a clean checkout without Node: `web/app/dist` ships a
@@ -320,23 +346,53 @@ buf lint && buf generate                 # after editing proto/
 dashboard routes with a 503 explaining the missing build step.
 
 There are no git hooks: CI is the gate. Every check it runs has a local
-equivalent listed under "Commands" in `AGENTS.md` — `gofmt -w .`,
-`go mod tidy`, `golangci-lint run ./...`, `buf format -w`,
-`pnpm --dir web/app lint`, `shellcheck`, `actionlint`.
+equivalent in the mise task table under "Commands" in `AGENTS.md`; CI itself
+runs those tasks.
 
 ### Local development
 
-The browser has to see the SPA and the API on one origin, so the Vite dev
-server owns the page and proxies the API, auth and report paths to the Go
-server. In `config.yml`:
+Needs mise. `mise install` fetches the toolchain, then:
 
-```yaml
-dev: true
-base_url: "http://localhost:5173"
+```sh
+mise run dev        # server + Vite; prints the web URL
+mise run dev:stop   # stop both
 ```
 
-Then `mprocs` (config in `mprocs.yaml`) runs both processes; open
-`http://localhost:5173`.
+`mise run dev` uses mise's experimental `[daemons]` (pitchfork). `server` is
+`go run ./cmd/pr-server`, `web` is the Vite dev server. The browser has to see the SPA and the API on one origin, so Vite
+owns the page and proxies the API, auth and report paths to the Go server.
+`scripts/dev-env.sh` sets `dev: true`, `base_url`, and `listen_addr`
+for the processes; you only add the secrets. The SQLite database is
+`page-report.db` in the worktree root (gitignored).
+
+Create a gitignored `.env.local` (shell `KEY=value` syntax; `.env` also works):
+
+```sh
+PR_SESSION_SECRET=<at least 32 random bytes>
+PR_PROVIDER=github
+PR_GITHUB_CLIENT_ID=...
+PR_GITHUB_CLIENT_SECRET=...
+PR_ALLOWLIST=your-github-login
+```
+
+(or put the same keys in `config.yml`; the per-worktree values above win).
+
+**Worktrees.** Ports are automatic: the primary checkout uses 18080 (server)
+and 15173 (web); each linked git worktree adds its own offset, and each
+worktree has its own database file. Run `mise env | grep _PORT` to see
+them. Several worktrees can run `mise run dev` at the same time.
+
+Other task: `dev:logs`. To reset this worktree's data, stop the daemons and
+delete `page-report.db*`.
+
+**OAuth limitation.** The callback is `base_url + /auth/callback`, and `base_url`
+follows the worktree's web port, so each worktree has a different callback URL
+(`http://localhost:<WEB_PORT>/auth/callback`). A GitHub OAuth App accepts one
+callback URL, so use one OAuth App per worktree, or pin one worktree's port
+in a gitignored `mise.local.toml` (redeclare `[daemons.web]` with a fixed
+`port` and all its other keys) and register that URL. An OIDC provider that
+allows several redirect URIs, or wildcards, is easier: register the URLs of the
+worktrees you use.
 
 See `AGENTS.md` for conventions (package boundaries, migrations, config).
 

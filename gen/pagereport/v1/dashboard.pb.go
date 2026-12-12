@@ -72,8 +72,10 @@ type GetSessionResponse struct {
 	AuthIsFresh bool `protobuf:"varint,8,opt,name=auth_is_fresh,json=authIsFresh,proto3" json:"auth_is_fresh,omitempty"`
 	// Default expiry, in seconds, preselected for new tokens. 0 means "never".
 	TokenDefaultTtlSeconds int64 `protobuf:"varint,9,opt,name=token_default_ttl_seconds,json=tokenDefaultTtlSeconds,proto3" json:"token_default_ttl_seconds,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// Whether the identity is an admin: allowlisted and listed in `admins`.
+	IsAdmin       bool `protobuf:"varint,10,opt,name=is_admin,json=isAdmin,proto3" json:"is_admin,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetSessionResponse) Reset() {
@@ -167,6 +169,13 @@ func (x *GetSessionResponse) GetTokenDefaultTtlSeconds() int64 {
 		return x.TokenDefaultTtlSeconds
 	}
 	return 0
+}
+
+func (x *GetSessionResponse) GetIsAdmin() bool {
+	if x != nil {
+		return x.IsAdmin
+	}
+	return false
 }
 
 type DashboardServiceListPagesRequest struct {
@@ -788,12 +797,390 @@ func (*DeleteTokenResponse) Descriptor() ([]byte, []int) {
 	return file_pagereport_v1_dashboard_proto_rawDescGZIP(), []int{14}
 }
 
+// WebSessionMeta describes one browser login. The cookie secret is never part
+// of it. Timestamps are Unix seconds UTC.
+type WebSessionMeta struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Id         string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Subject    string                 `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
+	Email      string                 `protobuf:"bytes,3,opt,name=email,proto3" json:"email,omitempty"`
+	Login      string                 `protobuf:"bytes,4,opt,name=login,proto3" json:"login,omitempty"`
+	CreatedAt  int64                  `protobuf:"varint,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	AuthTime   int64                  `protobuf:"varint,6,opt,name=auth_time,json=authTime,proto3" json:"auth_time,omitempty"`
+	LastSeenAt int64                  `protobuf:"varint,7,opt,name=last_seen_at,json=lastSeenAt,proto3" json:"last_seen_at,omitempty"`
+	ExpiresAt  int64                  `protobuf:"varint,8,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	// Untrusted client-supplied text; render as text only.
+	UserAgent string `protobuf:"bytes,9,opt,name=user_agent,json=userAgent,proto3" json:"user_agent,omitempty"`
+	// True for the session that made this request.
+	Current       bool `protobuf:"varint,10,opt,name=current,proto3" json:"current,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WebSessionMeta) Reset() {
+	*x = WebSessionMeta{}
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WebSessionMeta) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WebSessionMeta) ProtoMessage() {}
+
+func (x *WebSessionMeta) ProtoReflect() protoreflect.Message {
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WebSessionMeta.ProtoReflect.Descriptor instead.
+func (*WebSessionMeta) Descriptor() ([]byte, []int) {
+	return file_pagereport_v1_dashboard_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *WebSessionMeta) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *WebSessionMeta) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *WebSessionMeta) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *WebSessionMeta) GetLogin() string {
+	if x != nil {
+		return x.Login
+	}
+	return ""
+}
+
+func (x *WebSessionMeta) GetCreatedAt() int64 {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return 0
+}
+
+func (x *WebSessionMeta) GetAuthTime() int64 {
+	if x != nil {
+		return x.AuthTime
+	}
+	return 0
+}
+
+func (x *WebSessionMeta) GetLastSeenAt() int64 {
+	if x != nil {
+		return x.LastSeenAt
+	}
+	return 0
+}
+
+func (x *WebSessionMeta) GetExpiresAt() int64 {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return 0
+}
+
+func (x *WebSessionMeta) GetUserAgent() string {
+	if x != nil {
+		return x.UserAgent
+	}
+	return ""
+}
+
+func (x *WebSessionMeta) GetCurrent() bool {
+	if x != nil {
+		return x.Current
+	}
+	return false
+}
+
+type DashboardServiceListSessionsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Admin only: list every user's sessions. Ignored for non-admins, who
+	// always get their own.
+	All           bool `protobuf:"varint,1,opt,name=all,proto3" json:"all,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DashboardServiceListSessionsRequest) Reset() {
+	*x = DashboardServiceListSessionsRequest{}
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DashboardServiceListSessionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DashboardServiceListSessionsRequest) ProtoMessage() {}
+
+func (x *DashboardServiceListSessionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DashboardServiceListSessionsRequest.ProtoReflect.Descriptor instead.
+func (*DashboardServiceListSessionsRequest) Descriptor() ([]byte, []int) {
+	return file_pagereport_v1_dashboard_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *DashboardServiceListSessionsRequest) GetAll() bool {
+	if x != nil {
+		return x.All
+	}
+	return false
+}
+
+type DashboardServiceListSessionsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Sessions      []*WebSessionMeta      `protobuf:"bytes,1,rep,name=sessions,proto3" json:"sessions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DashboardServiceListSessionsResponse) Reset() {
+	*x = DashboardServiceListSessionsResponse{}
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DashboardServiceListSessionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DashboardServiceListSessionsResponse) ProtoMessage() {}
+
+func (x *DashboardServiceListSessionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DashboardServiceListSessionsResponse.ProtoReflect.Descriptor instead.
+func (*DashboardServiceListSessionsResponse) Descriptor() ([]byte, []int) {
+	return file_pagereport_v1_dashboard_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *DashboardServiceListSessionsResponse) GetSessions() []*WebSessionMeta {
+	if x != nil {
+		return x.Sessions
+	}
+	return nil
+}
+
+type DashboardServiceRevokeSessionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DashboardServiceRevokeSessionRequest) Reset() {
+	*x = DashboardServiceRevokeSessionRequest{}
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DashboardServiceRevokeSessionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DashboardServiceRevokeSessionRequest) ProtoMessage() {}
+
+func (x *DashboardServiceRevokeSessionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DashboardServiceRevokeSessionRequest.ProtoReflect.Descriptor instead.
+func (*DashboardServiceRevokeSessionRequest) Descriptor() ([]byte, []int) {
+	return file_pagereport_v1_dashboard_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *DashboardServiceRevokeSessionRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+type DashboardServiceRevokeSessionResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DashboardServiceRevokeSessionResponse) Reset() {
+	*x = DashboardServiceRevokeSessionResponse{}
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DashboardServiceRevokeSessionResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DashboardServiceRevokeSessionResponse) ProtoMessage() {}
+
+func (x *DashboardServiceRevokeSessionResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DashboardServiceRevokeSessionResponse.ProtoReflect.Descriptor instead.
+func (*DashboardServiceRevokeSessionResponse) Descriptor() ([]byte, []int) {
+	return file_pagereport_v1_dashboard_proto_rawDescGZIP(), []int{19}
+}
+
+type DashboardServiceRevokeAllSessionsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Subject       string                 `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DashboardServiceRevokeAllSessionsRequest) Reset() {
+	*x = DashboardServiceRevokeAllSessionsRequest{}
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DashboardServiceRevokeAllSessionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DashboardServiceRevokeAllSessionsRequest) ProtoMessage() {}
+
+func (x *DashboardServiceRevokeAllSessionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DashboardServiceRevokeAllSessionsRequest.ProtoReflect.Descriptor instead.
+func (*DashboardServiceRevokeAllSessionsRequest) Descriptor() ([]byte, []int) {
+	return file_pagereport_v1_dashboard_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *DashboardServiceRevokeAllSessionsRequest) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+type DashboardServiceRevokeAllSessionsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Revoked       int64                  `protobuf:"varint,1,opt,name=revoked,proto3" json:"revoked,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DashboardServiceRevokeAllSessionsResponse) Reset() {
+	*x = DashboardServiceRevokeAllSessionsResponse{}
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DashboardServiceRevokeAllSessionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DashboardServiceRevokeAllSessionsResponse) ProtoMessage() {}
+
+func (x *DashboardServiceRevokeAllSessionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pagereport_v1_dashboard_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DashboardServiceRevokeAllSessionsResponse.ProtoReflect.Descriptor instead.
+func (*DashboardServiceRevokeAllSessionsResponse) Descriptor() ([]byte, []int) {
+	return file_pagereport_v1_dashboard_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *DashboardServiceRevokeAllSessionsResponse) GetRevoked() int64 {
+	if x != nil {
+		return x.Revoked
+	}
+	return 0
+}
+
 var File_pagereport_v1_dashboard_proto protoreflect.FileDescriptor
 
 const file_pagereport_v1_dashboard_proto_rawDesc = "" +
 	"\n" +
 	"\x1dpagereport/v1/dashboard.proto\x12\rpagereport.v1\x1a\x1epagereport/v1/pagereport.proto\"\x13\n" +
-	"\x11GetSessionRequest\"\xba\x02\n" +
+	"\x11GetSessionRequest\"\xd5\x02\n" +
 	"\x12GetSessionResponse\x12$\n" +
 	"\rauthenticated\x18\x01 \x01(\bR\rauthenticated\x12\x18\n" +
 	"\aallowed\x18\x02 \x01(\bR\aallowed\x12\x14\n" +
@@ -805,7 +1192,9 @@ const file_pagereport_v1_dashboard_proto_rawDesc = "" +
 	"\n" +
 	"logout_url\x18\a \x01(\tR\tlogoutUrl\x12\"\n" +
 	"\rauth_is_fresh\x18\b \x01(\bR\vauthIsFresh\x129\n" +
-	"\x19token_default_ttl_seconds\x18\t \x01(\x03R\x16tokenDefaultTtlSeconds\"\"\n" +
+	"\x19token_default_ttl_seconds\x18\t \x01(\x03R\x16tokenDefaultTtlSeconds\x12\x19\n" +
+	"\bis_admin\x18\n" +
+	" \x01(\bR\aisAdmin\"\"\n" +
 	" DashboardServiceListPagesRequest\"R\n" +
 	"!DashboardServiceListPagesResponse\x12-\n" +
 	"\x05pages\x18\x01 \x03(\v2\x17.pagereport.v1.PageMetaR\x05pages\"3\n" +
@@ -839,7 +1228,34 @@ const file_pagereport_v1_dashboard_proto_rawDesc = "" +
 	"\x05token\x18\x02 \x01(\tR\x05token\"$\n" +
 	"\x12DeleteTokenRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"\x15\n" +
-	"\x13DeleteTokenResponse2\xab\x05\n" +
+	"\x13DeleteTokenResponse\"\x9c\x02\n" +
+	"\x0eWebSessionMeta\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
+	"\asubject\x18\x02 \x01(\tR\asubject\x12\x14\n" +
+	"\x05email\x18\x03 \x01(\tR\x05email\x12\x14\n" +
+	"\x05login\x18\x04 \x01(\tR\x05login\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x05 \x01(\x03R\tcreatedAt\x12\x1b\n" +
+	"\tauth_time\x18\x06 \x01(\x03R\bauthTime\x12 \n" +
+	"\flast_seen_at\x18\a \x01(\x03R\n" +
+	"lastSeenAt\x12\x1d\n" +
+	"\n" +
+	"expires_at\x18\b \x01(\x03R\texpiresAt\x12\x1d\n" +
+	"\n" +
+	"user_agent\x18\t \x01(\tR\tuserAgent\x12\x18\n" +
+	"\acurrent\x18\n" +
+	" \x01(\bR\acurrent\"7\n" +
+	"#DashboardServiceListSessionsRequest\x12\x10\n" +
+	"\x03all\x18\x01 \x01(\bR\x03all\"a\n" +
+	"$DashboardServiceListSessionsResponse\x129\n" +
+	"\bsessions\x18\x01 \x03(\v2\x1d.pagereport.v1.WebSessionMetaR\bsessions\"6\n" +
+	"$DashboardServiceRevokeSessionRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"'\n" +
+	"%DashboardServiceRevokeSessionResponse\"D\n" +
+	"(DashboardServiceRevokeAllSessionsRequest\x12\x18\n" +
+	"\asubject\x18\x01 \x01(\tR\asubject\"E\n" +
+	")DashboardServiceRevokeAllSessionsResponse\x12\x18\n" +
+	"\arevoked\x18\x01 \x01(\x03R\arevoked2\xaf\b\n" +
 	"\x10DashboardService\x12S\n" +
 	"\n" +
 	"GetSession\x12 .pagereport.v1.GetSessionRequest\x1a!.pagereport.v1.GetSessionResponse\"\x00\x12p\n" +
@@ -850,7 +1266,10 @@ const file_pagereport_v1_dashboard_proto_rawDesc = "" +
 	"ListTokens\x12 .pagereport.v1.ListTokensRequest\x1a!.pagereport.v1.ListTokensResponse\"\x00\x12V\n" +
 	"\vCreateToken\x12!.pagereport.v1.CreateTokenRequest\x1a\".pagereport.v1.CreateTokenResponse\"\x00\x12V\n" +
 	"\vRotateToken\x12!.pagereport.v1.RotateTokenRequest\x1a\".pagereport.v1.RotateTokenResponse\"\x00\x12V\n" +
-	"\vDeleteToken\x12!.pagereport.v1.DeleteTokenRequest\x1a\".pagereport.v1.DeleteTokenResponse\"\x00B=Z;github.com/dusan/page-report/gen/pagereport/v1;pagereportv1b\x06proto3"
+	"\vDeleteToken\x12!.pagereport.v1.DeleteTokenRequest\x1a\".pagereport.v1.DeleteTokenResponse\"\x00\x12y\n" +
+	"\fListSessions\x122.pagereport.v1.DashboardServiceListSessionsRequest\x1a3.pagereport.v1.DashboardServiceListSessionsResponse\"\x00\x12|\n" +
+	"\rRevokeSession\x123.pagereport.v1.DashboardServiceRevokeSessionRequest\x1a4.pagereport.v1.DashboardServiceRevokeSessionResponse\"\x00\x12\x88\x01\n" +
+	"\x11RevokeAllSessions\x127.pagereport.v1.DashboardServiceRevokeAllSessionsRequest\x1a8.pagereport.v1.DashboardServiceRevokeAllSessionsResponse\"\x00B=Z;github.com/dusan/page-report/gen/pagereport/v1;pagereportv1b\x06proto3"
 
 var (
 	file_pagereport_v1_dashboard_proto_rawDescOnce sync.Once
@@ -864,49 +1283,63 @@ func file_pagereport_v1_dashboard_proto_rawDescGZIP() []byte {
 	return file_pagereport_v1_dashboard_proto_rawDescData
 }
 
-var file_pagereport_v1_dashboard_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_pagereport_v1_dashboard_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_pagereport_v1_dashboard_proto_goTypes = []any{
-	(*GetSessionRequest)(nil),                  // 0: pagereport.v1.GetSessionRequest
-	(*GetSessionResponse)(nil),                 // 1: pagereport.v1.GetSessionResponse
-	(*DashboardServiceListPagesRequest)(nil),   // 2: pagereport.v1.DashboardServiceListPagesRequest
-	(*DashboardServiceListPagesResponse)(nil),  // 3: pagereport.v1.DashboardServiceListPagesResponse
-	(*DashboardServiceDeletePageRequest)(nil),  // 4: pagereport.v1.DashboardServiceDeletePageRequest
-	(*DashboardServiceDeletePageResponse)(nil), // 5: pagereport.v1.DashboardServiceDeletePageResponse
-	(*TokenMeta)(nil),                          // 6: pagereport.v1.TokenMeta
-	(*ListTokensRequest)(nil),                  // 7: pagereport.v1.ListTokensRequest
-	(*ListTokensResponse)(nil),                 // 8: pagereport.v1.ListTokensResponse
-	(*CreateTokenRequest)(nil),                 // 9: pagereport.v1.CreateTokenRequest
-	(*CreateTokenResponse)(nil),                // 10: pagereport.v1.CreateTokenResponse
-	(*RotateTokenRequest)(nil),                 // 11: pagereport.v1.RotateTokenRequest
-	(*RotateTokenResponse)(nil),                // 12: pagereport.v1.RotateTokenResponse
-	(*DeleteTokenRequest)(nil),                 // 13: pagereport.v1.DeleteTokenRequest
-	(*DeleteTokenResponse)(nil),                // 14: pagereport.v1.DeleteTokenResponse
-	(*PageMeta)(nil),                           // 15: pagereport.v1.PageMeta
+	(*GetSessionRequest)(nil),                         // 0: pagereport.v1.GetSessionRequest
+	(*GetSessionResponse)(nil),                        // 1: pagereport.v1.GetSessionResponse
+	(*DashboardServiceListPagesRequest)(nil),          // 2: pagereport.v1.DashboardServiceListPagesRequest
+	(*DashboardServiceListPagesResponse)(nil),         // 3: pagereport.v1.DashboardServiceListPagesResponse
+	(*DashboardServiceDeletePageRequest)(nil),         // 4: pagereport.v1.DashboardServiceDeletePageRequest
+	(*DashboardServiceDeletePageResponse)(nil),        // 5: pagereport.v1.DashboardServiceDeletePageResponse
+	(*TokenMeta)(nil),                                 // 6: pagereport.v1.TokenMeta
+	(*ListTokensRequest)(nil),                         // 7: pagereport.v1.ListTokensRequest
+	(*ListTokensResponse)(nil),                        // 8: pagereport.v1.ListTokensResponse
+	(*CreateTokenRequest)(nil),                        // 9: pagereport.v1.CreateTokenRequest
+	(*CreateTokenResponse)(nil),                       // 10: pagereport.v1.CreateTokenResponse
+	(*RotateTokenRequest)(nil),                        // 11: pagereport.v1.RotateTokenRequest
+	(*RotateTokenResponse)(nil),                       // 12: pagereport.v1.RotateTokenResponse
+	(*DeleteTokenRequest)(nil),                        // 13: pagereport.v1.DeleteTokenRequest
+	(*DeleteTokenResponse)(nil),                       // 14: pagereport.v1.DeleteTokenResponse
+	(*WebSessionMeta)(nil),                            // 15: pagereport.v1.WebSessionMeta
+	(*DashboardServiceListSessionsRequest)(nil),       // 16: pagereport.v1.DashboardServiceListSessionsRequest
+	(*DashboardServiceListSessionsResponse)(nil),      // 17: pagereport.v1.DashboardServiceListSessionsResponse
+	(*DashboardServiceRevokeSessionRequest)(nil),      // 18: pagereport.v1.DashboardServiceRevokeSessionRequest
+	(*DashboardServiceRevokeSessionResponse)(nil),     // 19: pagereport.v1.DashboardServiceRevokeSessionResponse
+	(*DashboardServiceRevokeAllSessionsRequest)(nil),  // 20: pagereport.v1.DashboardServiceRevokeAllSessionsRequest
+	(*DashboardServiceRevokeAllSessionsResponse)(nil), // 21: pagereport.v1.DashboardServiceRevokeAllSessionsResponse
+	(*PageMeta)(nil),                                  // 22: pagereport.v1.PageMeta
 }
 var file_pagereport_v1_dashboard_proto_depIdxs = []int32{
-	15, // 0: pagereport.v1.DashboardServiceListPagesResponse.pages:type_name -> pagereport.v1.PageMeta
+	22, // 0: pagereport.v1.DashboardServiceListPagesResponse.pages:type_name -> pagereport.v1.PageMeta
 	6,  // 1: pagereport.v1.ListTokensResponse.tokens:type_name -> pagereport.v1.TokenMeta
 	6,  // 2: pagereport.v1.CreateTokenResponse.meta:type_name -> pagereport.v1.TokenMeta
 	6,  // 3: pagereport.v1.RotateTokenResponse.meta:type_name -> pagereport.v1.TokenMeta
-	0,  // 4: pagereport.v1.DashboardService.GetSession:input_type -> pagereport.v1.GetSessionRequest
-	2,  // 5: pagereport.v1.DashboardService.ListPages:input_type -> pagereport.v1.DashboardServiceListPagesRequest
-	4,  // 6: pagereport.v1.DashboardService.DeletePage:input_type -> pagereport.v1.DashboardServiceDeletePageRequest
-	7,  // 7: pagereport.v1.DashboardService.ListTokens:input_type -> pagereport.v1.ListTokensRequest
-	9,  // 8: pagereport.v1.DashboardService.CreateToken:input_type -> pagereport.v1.CreateTokenRequest
-	11, // 9: pagereport.v1.DashboardService.RotateToken:input_type -> pagereport.v1.RotateTokenRequest
-	13, // 10: pagereport.v1.DashboardService.DeleteToken:input_type -> pagereport.v1.DeleteTokenRequest
-	1,  // 11: pagereport.v1.DashboardService.GetSession:output_type -> pagereport.v1.GetSessionResponse
-	3,  // 12: pagereport.v1.DashboardService.ListPages:output_type -> pagereport.v1.DashboardServiceListPagesResponse
-	5,  // 13: pagereport.v1.DashboardService.DeletePage:output_type -> pagereport.v1.DashboardServiceDeletePageResponse
-	8,  // 14: pagereport.v1.DashboardService.ListTokens:output_type -> pagereport.v1.ListTokensResponse
-	10, // 15: pagereport.v1.DashboardService.CreateToken:output_type -> pagereport.v1.CreateTokenResponse
-	12, // 16: pagereport.v1.DashboardService.RotateToken:output_type -> pagereport.v1.RotateTokenResponse
-	14, // 17: pagereport.v1.DashboardService.DeleteToken:output_type -> pagereport.v1.DeleteTokenResponse
-	11, // [11:18] is the sub-list for method output_type
-	4,  // [4:11] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	15, // 4: pagereport.v1.DashboardServiceListSessionsResponse.sessions:type_name -> pagereport.v1.WebSessionMeta
+	0,  // 5: pagereport.v1.DashboardService.GetSession:input_type -> pagereport.v1.GetSessionRequest
+	2,  // 6: pagereport.v1.DashboardService.ListPages:input_type -> pagereport.v1.DashboardServiceListPagesRequest
+	4,  // 7: pagereport.v1.DashboardService.DeletePage:input_type -> pagereport.v1.DashboardServiceDeletePageRequest
+	7,  // 8: pagereport.v1.DashboardService.ListTokens:input_type -> pagereport.v1.ListTokensRequest
+	9,  // 9: pagereport.v1.DashboardService.CreateToken:input_type -> pagereport.v1.CreateTokenRequest
+	11, // 10: pagereport.v1.DashboardService.RotateToken:input_type -> pagereport.v1.RotateTokenRequest
+	13, // 11: pagereport.v1.DashboardService.DeleteToken:input_type -> pagereport.v1.DeleteTokenRequest
+	16, // 12: pagereport.v1.DashboardService.ListSessions:input_type -> pagereport.v1.DashboardServiceListSessionsRequest
+	18, // 13: pagereport.v1.DashboardService.RevokeSession:input_type -> pagereport.v1.DashboardServiceRevokeSessionRequest
+	20, // 14: pagereport.v1.DashboardService.RevokeAllSessions:input_type -> pagereport.v1.DashboardServiceRevokeAllSessionsRequest
+	1,  // 15: pagereport.v1.DashboardService.GetSession:output_type -> pagereport.v1.GetSessionResponse
+	3,  // 16: pagereport.v1.DashboardService.ListPages:output_type -> pagereport.v1.DashboardServiceListPagesResponse
+	5,  // 17: pagereport.v1.DashboardService.DeletePage:output_type -> pagereport.v1.DashboardServiceDeletePageResponse
+	8,  // 18: pagereport.v1.DashboardService.ListTokens:output_type -> pagereport.v1.ListTokensResponse
+	10, // 19: pagereport.v1.DashboardService.CreateToken:output_type -> pagereport.v1.CreateTokenResponse
+	12, // 20: pagereport.v1.DashboardService.RotateToken:output_type -> pagereport.v1.RotateTokenResponse
+	14, // 21: pagereport.v1.DashboardService.DeleteToken:output_type -> pagereport.v1.DeleteTokenResponse
+	17, // 22: pagereport.v1.DashboardService.ListSessions:output_type -> pagereport.v1.DashboardServiceListSessionsResponse
+	19, // 23: pagereport.v1.DashboardService.RevokeSession:output_type -> pagereport.v1.DashboardServiceRevokeSessionResponse
+	21, // 24: pagereport.v1.DashboardService.RevokeAllSessions:output_type -> pagereport.v1.DashboardServiceRevokeAllSessionsResponse
+	15, // [15:25] is the sub-list for method output_type
+	5,  // [5:15] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_pagereport_v1_dashboard_proto_init() }
@@ -921,7 +1354,7 @@ func file_pagereport_v1_dashboard_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pagereport_v1_dashboard_proto_rawDesc), len(file_pagereport_v1_dashboard_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   15,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -54,6 +54,15 @@ const (
 	// DashboardServiceDeleteTokenProcedure is the fully-qualified name of the DashboardService's
 	// DeleteToken RPC.
 	DashboardServiceDeleteTokenProcedure = "/pagereport.v1.DashboardService/DeleteToken"
+	// DashboardServiceListSessionsProcedure is the fully-qualified name of the DashboardService's
+	// ListSessions RPC.
+	DashboardServiceListSessionsProcedure = "/pagereport.v1.DashboardService/ListSessions"
+	// DashboardServiceRevokeSessionProcedure is the fully-qualified name of the DashboardService's
+	// RevokeSession RPC.
+	DashboardServiceRevokeSessionProcedure = "/pagereport.v1.DashboardService/RevokeSession"
+	// DashboardServiceRevokeAllSessionsProcedure is the fully-qualified name of the DashboardService's
+	// RevokeAllSessions RPC.
+	DashboardServiceRevokeAllSessionsProcedure = "/pagereport.v1.DashboardService/RevokeAllSessions"
 )
 
 // DashboardServiceClient is a client for the pagereport.v1.DashboardService service.
@@ -73,6 +82,15 @@ type DashboardServiceClient interface {
 	// session.
 	RotateToken(context.Context, *connect.Request[v1.RotateTokenRequest]) (*connect.Response[v1.RotateTokenResponse], error)
 	DeleteToken(context.Context, *connect.Request[v1.DeleteTokenRequest]) (*connect.Response[v1.DeleteTokenResponse], error)
+	// ListSessions lists active (not revoked, not expired) web sessions. Callers
+	// see their own; admins may ask for every user's with all = true.
+	ListSessions(context.Context, *connect.Request[v1.DashboardServiceListSessionsRequest]) (*connect.Response[v1.DashboardServiceListSessionsResponse], error)
+	// RevokeSession ends one web session. Own sessions, or any for admins;
+	// someone else's id reads as NotFound for non-admins.
+	RevokeSession(context.Context, *connect.Request[v1.DashboardServiceRevokeSessionRequest]) (*connect.Response[v1.DashboardServiceRevokeSessionResponse], error)
+	// RevokeAllSessions ends every session of a subject. Anyone may do this for
+	// their own subject ("log out everywhere"); other subjects are admin-only.
+	RevokeAllSessions(context.Context, *connect.Request[v1.DashboardServiceRevokeAllSessionsRequest]) (*connect.Response[v1.DashboardServiceRevokeAllSessionsResponse], error)
 }
 
 // NewDashboardServiceClient constructs a client for the pagereport.v1.DashboardService service. By
@@ -128,18 +146,39 @@ func NewDashboardServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(dashboardServiceMethods.ByName("DeleteToken")),
 			connect.WithClientOptions(opts...),
 		),
+		listSessions: connect.NewClient[v1.DashboardServiceListSessionsRequest, v1.DashboardServiceListSessionsResponse](
+			httpClient,
+			baseURL+DashboardServiceListSessionsProcedure,
+			connect.WithSchema(dashboardServiceMethods.ByName("ListSessions")),
+			connect.WithClientOptions(opts...),
+		),
+		revokeSession: connect.NewClient[v1.DashboardServiceRevokeSessionRequest, v1.DashboardServiceRevokeSessionResponse](
+			httpClient,
+			baseURL+DashboardServiceRevokeSessionProcedure,
+			connect.WithSchema(dashboardServiceMethods.ByName("RevokeSession")),
+			connect.WithClientOptions(opts...),
+		),
+		revokeAllSessions: connect.NewClient[v1.DashboardServiceRevokeAllSessionsRequest, v1.DashboardServiceRevokeAllSessionsResponse](
+			httpClient,
+			baseURL+DashboardServiceRevokeAllSessionsProcedure,
+			connect.WithSchema(dashboardServiceMethods.ByName("RevokeAllSessions")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // dashboardServiceClient implements DashboardServiceClient.
 type dashboardServiceClient struct {
-	getSession  *connect.Client[v1.GetSessionRequest, v1.GetSessionResponse]
-	listPages   *connect.Client[v1.DashboardServiceListPagesRequest, v1.DashboardServiceListPagesResponse]
-	deletePage  *connect.Client[v1.DashboardServiceDeletePageRequest, v1.DashboardServiceDeletePageResponse]
-	listTokens  *connect.Client[v1.ListTokensRequest, v1.ListTokensResponse]
-	createToken *connect.Client[v1.CreateTokenRequest, v1.CreateTokenResponse]
-	rotateToken *connect.Client[v1.RotateTokenRequest, v1.RotateTokenResponse]
-	deleteToken *connect.Client[v1.DeleteTokenRequest, v1.DeleteTokenResponse]
+	getSession        *connect.Client[v1.GetSessionRequest, v1.GetSessionResponse]
+	listPages         *connect.Client[v1.DashboardServiceListPagesRequest, v1.DashboardServiceListPagesResponse]
+	deletePage        *connect.Client[v1.DashboardServiceDeletePageRequest, v1.DashboardServiceDeletePageResponse]
+	listTokens        *connect.Client[v1.ListTokensRequest, v1.ListTokensResponse]
+	createToken       *connect.Client[v1.CreateTokenRequest, v1.CreateTokenResponse]
+	rotateToken       *connect.Client[v1.RotateTokenRequest, v1.RotateTokenResponse]
+	deleteToken       *connect.Client[v1.DeleteTokenRequest, v1.DeleteTokenResponse]
+	listSessions      *connect.Client[v1.DashboardServiceListSessionsRequest, v1.DashboardServiceListSessionsResponse]
+	revokeSession     *connect.Client[v1.DashboardServiceRevokeSessionRequest, v1.DashboardServiceRevokeSessionResponse]
+	revokeAllSessions *connect.Client[v1.DashboardServiceRevokeAllSessionsRequest, v1.DashboardServiceRevokeAllSessionsResponse]
 }
 
 // GetSession calls pagereport.v1.DashboardService.GetSession.
@@ -177,6 +216,21 @@ func (c *dashboardServiceClient) DeleteToken(ctx context.Context, req *connect.R
 	return c.deleteToken.CallUnary(ctx, req)
 }
 
+// ListSessions calls pagereport.v1.DashboardService.ListSessions.
+func (c *dashboardServiceClient) ListSessions(ctx context.Context, req *connect.Request[v1.DashboardServiceListSessionsRequest]) (*connect.Response[v1.DashboardServiceListSessionsResponse], error) {
+	return c.listSessions.CallUnary(ctx, req)
+}
+
+// RevokeSession calls pagereport.v1.DashboardService.RevokeSession.
+func (c *dashboardServiceClient) RevokeSession(ctx context.Context, req *connect.Request[v1.DashboardServiceRevokeSessionRequest]) (*connect.Response[v1.DashboardServiceRevokeSessionResponse], error) {
+	return c.revokeSession.CallUnary(ctx, req)
+}
+
+// RevokeAllSessions calls pagereport.v1.DashboardService.RevokeAllSessions.
+func (c *dashboardServiceClient) RevokeAllSessions(ctx context.Context, req *connect.Request[v1.DashboardServiceRevokeAllSessionsRequest]) (*connect.Response[v1.DashboardServiceRevokeAllSessionsResponse], error) {
+	return c.revokeAllSessions.CallUnary(ctx, req)
+}
+
 // DashboardServiceHandler is an implementation of the pagereport.v1.DashboardService service.
 type DashboardServiceHandler interface {
 	// GetSession describes the caller's login state. It is safe to call while
@@ -194,6 +248,15 @@ type DashboardServiceHandler interface {
 	// session.
 	RotateToken(context.Context, *connect.Request[v1.RotateTokenRequest]) (*connect.Response[v1.RotateTokenResponse], error)
 	DeleteToken(context.Context, *connect.Request[v1.DeleteTokenRequest]) (*connect.Response[v1.DeleteTokenResponse], error)
+	// ListSessions lists active (not revoked, not expired) web sessions. Callers
+	// see their own; admins may ask for every user's with all = true.
+	ListSessions(context.Context, *connect.Request[v1.DashboardServiceListSessionsRequest]) (*connect.Response[v1.DashboardServiceListSessionsResponse], error)
+	// RevokeSession ends one web session. Own sessions, or any for admins;
+	// someone else's id reads as NotFound for non-admins.
+	RevokeSession(context.Context, *connect.Request[v1.DashboardServiceRevokeSessionRequest]) (*connect.Response[v1.DashboardServiceRevokeSessionResponse], error)
+	// RevokeAllSessions ends every session of a subject. Anyone may do this for
+	// their own subject ("log out everywhere"); other subjects are admin-only.
+	RevokeAllSessions(context.Context, *connect.Request[v1.DashboardServiceRevokeAllSessionsRequest]) (*connect.Response[v1.DashboardServiceRevokeAllSessionsResponse], error)
 }
 
 // NewDashboardServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -245,6 +308,24 @@ func NewDashboardServiceHandler(svc DashboardServiceHandler, opts ...connect.Han
 		connect.WithSchema(dashboardServiceMethods.ByName("DeleteToken")),
 		connect.WithHandlerOptions(opts...),
 	)
+	dashboardServiceListSessionsHandler := connect.NewUnaryHandler(
+		DashboardServiceListSessionsProcedure,
+		svc.ListSessions,
+		connect.WithSchema(dashboardServiceMethods.ByName("ListSessions")),
+		connect.WithHandlerOptions(opts...),
+	)
+	dashboardServiceRevokeSessionHandler := connect.NewUnaryHandler(
+		DashboardServiceRevokeSessionProcedure,
+		svc.RevokeSession,
+		connect.WithSchema(dashboardServiceMethods.ByName("RevokeSession")),
+		connect.WithHandlerOptions(opts...),
+	)
+	dashboardServiceRevokeAllSessionsHandler := connect.NewUnaryHandler(
+		DashboardServiceRevokeAllSessionsProcedure,
+		svc.RevokeAllSessions,
+		connect.WithSchema(dashboardServiceMethods.ByName("RevokeAllSessions")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/pagereport.v1.DashboardService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case DashboardServiceGetSessionProcedure:
@@ -261,6 +342,12 @@ func NewDashboardServiceHandler(svc DashboardServiceHandler, opts ...connect.Han
 			dashboardServiceRotateTokenHandler.ServeHTTP(w, r)
 		case DashboardServiceDeleteTokenProcedure:
 			dashboardServiceDeleteTokenHandler.ServeHTTP(w, r)
+		case DashboardServiceListSessionsProcedure:
+			dashboardServiceListSessionsHandler.ServeHTTP(w, r)
+		case DashboardServiceRevokeSessionProcedure:
+			dashboardServiceRevokeSessionHandler.ServeHTTP(w, r)
+		case DashboardServiceRevokeAllSessionsProcedure:
+			dashboardServiceRevokeAllSessionsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -296,4 +383,16 @@ func (UnimplementedDashboardServiceHandler) RotateToken(context.Context, *connec
 
 func (UnimplementedDashboardServiceHandler) DeleteToken(context.Context, *connect.Request[v1.DeleteTokenRequest]) (*connect.Response[v1.DeleteTokenResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("pagereport.v1.DashboardService.DeleteToken is not implemented"))
+}
+
+func (UnimplementedDashboardServiceHandler) ListSessions(context.Context, *connect.Request[v1.DashboardServiceListSessionsRequest]) (*connect.Response[v1.DashboardServiceListSessionsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("pagereport.v1.DashboardService.ListSessions is not implemented"))
+}
+
+func (UnimplementedDashboardServiceHandler) RevokeSession(context.Context, *connect.Request[v1.DashboardServiceRevokeSessionRequest]) (*connect.Response[v1.DashboardServiceRevokeSessionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("pagereport.v1.DashboardService.RevokeSession is not implemented"))
+}
+
+func (UnimplementedDashboardServiceHandler) RevokeAllSessions(context.Context, *connect.Request[v1.DashboardServiceRevokeAllSessionsRequest]) (*connect.Response[v1.DashboardServiceRevokeAllSessionsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("pagereport.v1.DashboardService.RevokeAllSessions is not implemented"))
 }

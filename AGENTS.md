@@ -16,11 +16,16 @@ two binaries.
 | `gen/` | buf-generated code — **never hand-edit** |
 | `internal/config` | viper config: YAML + `PR_*` env overrides |
 | `internal/auth` | goth web login, session cookie, CLI token mint/validate, allowlist |
-| `internal/store` | SQLite persistence + golang-migrate runner |
+| `internal/store` | SQLite persistence (modernc.org/sqlite, no cgo) over sqlc; goose runner + golang-migrate bridge (`migrate.go`) |
+| `internal/store/queries` | sqlc input: hand-written SQL, one file per table group |
+| `internal/store/db` | sqlc output — **never hand-edit** |
 | `internal/server` | HTTP surface: one mux, both RPC services, SPA + page serving |
 | `internal/client` | CLI-side: token store, XDG config file, connect client |
 | `web/app` | React SPA (Vite + TS); `dist` is embedded into the server |
-| `migrations/` | numbered SQL migration pairs, embedded into the binary |
+| `migrations/` | goose SQL migrations (`00001_create_pages.sql`, ...), embedded into the binary; also sqlc's schema |
+| `mise.toml`, `mise.lock` | tool versions, tasks and dev daemons (`mise run <task>`) |
+| `sqlc.yaml` | sqlc config (schema = `migrations/`, queries = `internal/store/queries`) |
+| `scripts/` | `dev-env.sh` (per-worktree env for dev daemons), `check-docker-versions.sh` (CI) |
 | `skills/page-report/` | agent skill (`SKILL.md`, `examples/`, `templates/`) teaching the upload flow |
 | `install.sh` | POSIX curl-to-shell installer for the CLI |
 
@@ -33,20 +38,67 @@ Package boundaries: `internal/client` is imported only by `cmd/page-report`;
 1. Edit `proto/pagereport/v1/pagereport.proto` (CLI API) or `dashboard.proto`
    (browser API). Both are in the same protobuf package, so message names must
    be unique across the two files — hence `DashboardServiceListPagesRequest`.
-2. `buf lint && buf generate`. This writes Go into `gen/` **and** TypeScript
+2. `mise run gen` (buf lint, buf format, buf generate, sqlc generate). This writes Go into `gen/` **and** TypeScript
    into `web/app/src/gen`.
 3. Commit both generated trees together with the proto change.
 
 Codegen plugins are pinned as `tool` directives in `go.mod` and invoked through
-`go tool` from `buf.gen.yaml`, so a fresh clone needs only Go and buf — no
+`go tool` from `buf.gen.yaml`, so a fresh clone needs only mise — no
 globally installed `protoc-gen-*`. CI regenerates and fails if `gen/` does not
 match the proto, which is what makes "never hand-edit `gen/`" enforceable.
 
 ## Migrations
 
-Add a numbered pair `migrations/00000N_name.{up,down}.sql` (golang-migrate
-convention). Never edit an already-applied migration. Migrations are embedded
-via the `migrations` package and applied automatically at server startup.
+Add `migrations/0000N_name.sql` with `-- +goose Up` / `-- +goose Down`
+sections (`goose -dir migrations create name sql` works; goose is pinned in
+`mise.toml`). Never edit an already-applied migration. Migrations are embedded
+via the `migrations` package and applied automatically at server startup. sqlc
+reads the same directory as its schema, so after a migration or a change under
+`internal/store/queries/` run `mise run gen`; `internal/store/db` is generated,
+never hand-edit it.
+
+### History and the golang-migrate bridge
+
+Files `00001`-`00004` are the original golang-migrate migrations, merged into
+goose `Up`/`Down` sections with **identical SQL**; `00005` adds the partial
+legacy-owner index and `00006` the `web_sessions` table. Never edit any applied
+file, including `00001`-`00004`: production databases already ran them.
+
+Existing installs were migrated by golang-migrate (table `schema_migrations`,
+version 4). `Migrate` in `internal/store/migrate.go` runs `bridgeLegacy` before
+goose: if `schema_migrations` exists and goose's `goose_db_version` does not, it
+refuses a dirty row with an operator-facing error, otherwise creates goose's
+version table through goose's own store API and records versions 0..N. Goose
+then runs only the remaining files. `schema_migrations` is left in place.
+Fresh databases skip the bridge. Fixtures for the original SQL live in
+`internal/store/testdata/`, used by `migrate_test.go`.
+
+## Database
+
+SQLite file (`db_path`, `PR_DB_PATH`, default `page-report.db`) through
+`database/sql` and `modernc.org/sqlite`; the build stays `CGO_ENABLED=0`.
+`Open` sets WAL, `busy_timeout(5000)`, `foreign_keys(ON)` and a single
+connection. Queries are written by hand in `internal/store/queries/*.sql` and
+compiled by sqlc (engine `sqlite`) into `internal/store/db`. Tables: pages, API
+tokens, web sessions. Timestamps are INTEGER unix seconds; the store layer
+converts to and from UTC `time.Time`, and NULL means unset.
+
+- **Owner predicate** is static SQL, not built at run time:
+  `owner_subject = @subject OR (owner_subject = '' AND created_by IN (sqlc.slice('legacy_labels')))`.
+  sqlc expands the slice at run time; an EMPTY slice becomes `IN (NULL)`, which
+  matches nothing, so an owner with only a subject still works
+  (`legacyLabels` in `internal/store/sqlite.go` returns the non-empty email,
+  login and subject). The partial index `idx_pages_legacy_created_by` serves
+  the legacy branch.
+- sqlc emits the expanded slice as anonymous `?` after numbered `?N`
+  parameters, so a numbered parameter written AFTER the slice in a query
+  collides with the slice values. Keep `sqlc.slice` as the last parameter of
+  the query (see `ListPagesByOwner`).
+- A session filter is always ANDed onto the owner predicate
+  (`filter_by_session` boolean).
+- `ListPagesByOwner` never selects `content`.
+- **Tests** use a file-backed SQLite database in `t.TempDir()`: no env var, no
+  skip.
 
 ## Config
 
@@ -74,7 +126,7 @@ Two entry points over three reusable workflows. The `_`-prefixed ones are
 |---|---|---|
 | `ci.yml` | push `main`, every PR, dispatch | verify, then build CLI + image. On a push to `main` also pushes the image to GHCR as `main` + `sha-<sha>`. Never releases, never moves `latest`. |
 | `release.yml` | push tag `v*`, dispatch with a tag | verify, build, then publish a GitHub Release and push the image to GHCR. Only workflow with `contents: write`, and the only one that moves `latest`/`X.Y`. |
-| `_verify.yml` | reusable | `lint` + `test` jobs — the checks that used to live in `.pre-commit-config.yaml`, plus golangci-lint, actionlint and a `gen/`-drift check. |
+| `_verify.yml` | reusable | `lint` + `test` jobs (+ `web`). Tools come from `jdx/mise-action` (`mise.lock`, `--locked`) and steps call `mise run <task>`, so CI matches local. Includes golangci-lint, actionlint, `mise lock --check`, `check:gen` drift (buf + sqlc) and `scripts/check-docker-versions.sh`; `test` needs no services. |
 | `_build-cli.yml` | reusable | 4× `GOOS`/`GOARCH` matrix, uploads artifacts. |
 | `_build-image.yml` | reusable | one native runner per arch, by-digest push, merge job builds the manifest list. |
 
@@ -112,8 +164,8 @@ Four invariants:
 There are deliberately no path filters: they are evaluated for tag pushes too,
 and a skipped job never reports a status, which breaks required checks.
 
-CI is the only gate — there are no local git hooks. `verify / lint` and
-`verify / test` are the checks to require in branch protection.
+CI is the only gate — there are no local git hooks. `verify / lint`,
+`verify / test` and `verify / web` are the checks to require in branch protection.
 
 ## Release assets
 
@@ -238,24 +290,43 @@ controls on the grounds that they look redundant.
 ## Auth architecture (do not merge these)
 
 - **Human web login** (`/auth/*`): **goth** authorization-code flow against
-  GitHub or OIDC. Callback URL is `base_url + /auth/callback`. Mints the
-  `pr_session` cookie: host-only, HttpOnly, `SameSite=Lax`.
+  GitHub or OIDC. Callback URL is `base_url + /auth/callback`. goth's OAuth
+  state lives in a short-lived (10 min) signed `pr_oauth` cookie
+  (`internal/auth/oauthstore.go`); `session_secret` signs only that.
+- **Web sessions are database rows, not JWTs or signed cookies**
+  (`internal/auth/session.go`, table `web_sessions`). `pr_session` =
+  `<id>.<secret>`; only `sha256(secret)` is stored; validation is one lookup by
+  id plus a constant-time compare. Valid = row exists, not revoked, before
+  `expires_at` (absolute `session_ttl`, no sliding renewal), identity still
+  matches the allowlist (re-checked every request). `last_seen_at` is written
+  at most once a minute. Cookie: host-only, HttpOnly, `SameSite=Lax`.
   Lax, not Strict, is deliberate — report links get opened from chat clients,
   and Strict would withhold the cookie on that first top-level navigation. Lax
   still withholds it from cross-site POST, which is what every RPC is.
+  Logout and the Sessions page revoke by setting `revoked_at`. Do not move
+  identity back into the cookie: revocation is the point. `internal/auth` talks
+  to the DB through the `SessionStore` interface (adapter in `cmd/pr-server`).
+- **Admins** (`admins` config, same `Match` as the allowlist; must also be
+  allowlisted) may list all sessions and revoke any. Everyone may revoke their
+  own, or all of their own ("log out everywhere"). Someone else's session id
+  returns **NotFound** to non-admins, like pages. Expired rows are deleted
+  hourly once 7 days past expiry.
 - **CLI tokens** (`internal/auth/token.go`): `prt_<id>_<secret>`, minted by the
   server. Only `sha256(secret)` is stored. Validation is one indexed lookup by
   id plus a constant-time compare. The identity provider is not involved.
   `ParseToken` splits on the FIRST underscore after the prefix: the id is
-  base62, but the base64url secret often contains one.
+  base62, but the base64url secret often contains one. Tokens are a separate
+  credential from web sessions: revoking or expiring web sessions (Sessions
+  page, logout, admin revoke) does not revoke CLI tokens. Revoke those on the
+  Tokens page.
 - **Two services, two credentials.** `PageService` is bearer-only and stays
   browser-unreachable behind `denyScriptedFetch`. `DashboardService` is the only
   script-reachable surface: `guardDashboard` requires a same-origin `Origin`
   header plus the session cookie, and no CORS handler is registered anywhere, so
   cross-origin preflights fail. Do not add one.
 - **Allowlist** (`Match`: email then login) is applied to both paths.
-- **Fresh-auth gate.** `CreateToken`/`RotateToken` require the session to have
-  authenticated within `token_mint_reauth_window`, and return the exact string
+- **Fresh-auth gate.** `CreateToken`/`RotateToken` require the session row's
+  `auth_time` (set at login, never refreshed) to be within `token_mint_reauth_window`, and return the exact string
   `reauth_required` so the SPA can bounce the user through login. A token
   outlives its session and works anywhere; a stale tab should not mint one.
 
@@ -267,13 +338,13 @@ existence. `store.GetPage` (unscoped) exists for `/p/{id}` serving only, because
 report links stay shareable between allowlisted people.
 
 Rows predating the column have `owner_subject = ''` and are matched on their
-`created_by` label instead (`ownerClause` in `internal/store/sqlite.go`). There
+`created_by` label instead (the `legacy_labels` predicate in `internal/store/queries/pages.sql`). There
 is no backfill: `created_by` is not a stable key.
 
 Pages also carry an optional agent session (`session_source`, `session_id`,
 `session_title`) that the dashboard groups by. These are **labels, not access
 control**: owner scope stays the only boundary, and a session filter is always
-ANDed onto `ownerClause`, never a replacement for it. The server validates
+ANDed onto the owner predicate, never a replacement for it. The server validates
 them in `internal/server/session.go` (source allowlist, id charset); the CLI's
 detection precedence lives in `internal/client/session.go`. Titles reach the
 SPA as text nodes only.
@@ -281,84 +352,61 @@ SPA as text nodes only.
 ## Commits
 
 Use the [Conventional Commits](https://www.conventionalcommits.org/) format
-(`feat:`, `fix:`, `docs:`, `chore:`, …). Write commit messages with the
-`/caveman:caveman-commit` skill.
+(`feat:`, `fix:`, `docs:`, `chore:`, …). A Haiku subagent writes the message
+using the `caveman:caveman-commit` skill. Add no `Co-Authored-By` or
+"authored by" trailer.
 
 ## Commands
 
-```sh
-go build ./...            # build everything (works without a Node toolchain)
-go test -race ./...       # run tests as CI does
-buf lint && buf generate  # regenerate Go + TypeScript API code
-docker compose up --build # full stack behind Caddy
-```
+Tools and tasks come from mise: `mise install` once, then `mise run <task>`.
+`go build ./...` still works with no Node toolchain (see "Frontend"); the
+`build` task builds the dashboard first.
 
-Frontend:
+| Task | Does |
+|---|---|
+| `gen` | buf lint + format + generate, sqlc generate |
+| `build` | build the SPA, then `go build ./...` |
+| `test` | `go test -race`, leaves two cores free; extra args pass through |
+| `lint` | all `lint:*` |
+| `lint:go` | gofmt, `go mod tidy` diff, golangci-lint |
+| `lint:web` | frontend lint + typecheck |
+| `lint:proto` | buf lint + format check |
+| `lint:sh` | shellcheck + actionlint |
+| `fmt` | gofmt, `go mod tidy`, buf format |
+| `check:gen` | regenerate, fail if `gen/`, `web/app/src/gen` or `internal/store/db` differ |
+| `dev`, `dev:stop`, `dev:logs` | start / stop / show logs of the dev daemons |
 
-```sh
-pnpm --dir web/app install
-pnpm --dir web/app build      # required before `go build` to embed the dashboard
-pnpm --dir web/app lint
-pnpm --dir web/app typecheck
-```
+CI (`_verify.yml`) is the gate and runs these same tasks. Local fixes for what
+it reports: `mise run fmt` (gofmt, tidy, buf format), `mise run gen` (stale
+generated code), `mise run lint` to reproduce any lint failure. `docker compose
+up --build` runs the full stack behind Caddy.
 
-CI (`_verify.yml`) is the gate; these are the local fixes for what it reports:
+Local dev: `mise run dev` starts two mise daemons (experimental `[daemons]`,
+run by pitchfork): `server` (`go run ./cmd/pr-server`) and `web` (Vite). Each
+has an automatic port (`SERVER_PORT`, `WEB_PORT`, bases 18080/15173): the
+primary checkout uses the base and every linked git worktree adds its own slot.
+The SQLite file is the default `page-report.db` in the worktree root
+(gitignored), so worktrees never share a database. The Vite dev
+server owns the origin (`http://localhost:$WEB_PORT`) and proxies
+`/pagereport.v1.*`, `/auth`, `/p` and `/healthz` to the Go server, so the
+browser sees one origin as it would in production. `scripts/dev-env.sh` sets
+`PR_DEV`, `PR_BASE_URL`, `PR_LISTEN_ADDR` for the `server`
+and `web` daemons only (never in mise `[env]`, they would leak into `go test`)
+and sources the optional `.env` / `.env.local` first. Secrets (`PR_SESSION_SECRET`,
+provider settings, allowlist) go there or in `config.yml`; never in `mise.toml`.
+The OAuth callback is `base_url + /auth/callback`, so it differs per
+worktree: see README "Local development".
 
-```sh
-gofmt -w .                              # gofmt check
-go mod tidy                             # "go.mod is tidy" check
-golangci-lint run ./...                 # staticcheck, errcheck, ineffassign, unused
-buf format -w && buf generate           # buf format + "gen/ matches proto" checks
-shellcheck $(git ls-files '*.sh')       # shellcheck
-actionlint                              # workflow lint (also shellchecks run: blocks)
-```
-
-Local dev: set `dev: true` and `base_url: "http://localhost:5173"` in config,
-then run `mprocs` (see `mprocs.yaml`). The Vite dev server owns the origin and
-proxies `/pagereport.v1.*`, `/auth`, `/p` and `/healthz` to the Go server, so
-the browser sees one origin as it would in production.
-
-Compose reads secrets from `.env` / `.env.local`, both gitignored — keep OAuth
-client secrets and `PR_SESSION_SECRET` out of commits.
+Compose reads secrets from `.env`, which is gitignored — keep OAuth client
+secrets and `PR_SESSION_SECRET` out of commits. Compose stores the SQLite file
+in the `data` volume (`PR_DB_PATH=/data/page-report.db`).
 
 ## Publishing reports with `page-report`
 
-This repo's own CLI doubles as the way agents hand HTML deliverables (plans,
-reports, analyses) to the user: upload the file, show the returned URL.
-
-Server URL precedence: `--server` > `PR_SERVER_URL` > `server_url` in
-`$XDG_CONFIG_HOME/page-report/config.yml`. The token lives next to that config
-in `credentials.json` (mode `0600`), or comes from `PR_TOKEN`, which wins.
-
-```sh
-page-report login                                # paste a token from <base_url>/tokens
-page-report whoami                               # which identity + token is in use
-page-report upload plan.html --title "Some plan" # prints the shareable page URL
-page-report upload plan.html --json              # {"id": "...", "url": "..."}
-page-report list [--json]                        # ids, titles, sizes, URLs
-page-report get <id> [-o file.html] [--meta]     # download HTML (stdout by default)
-page-report delete <id>
-page-report prune --older-than 30d
-```
-
-Agent rules:
-
-- `login` blocks on the user: they have to create a token in the web dashboard
-  (`<base_url>/tokens`) and paste it. Give them that URL and wait; do not try to
-  automate it. `echo "$TOKEN" | page-report login --token-stdin` is the
-  non-interactive form once they hand a token over.
-- The URL from `upload` is the deliverable — always show it. Opening it
-  requires a web login.
-- `list`, `get`, `delete` and `prune` only see reports this token's owner
-  published.
-- Uploaded HTML must be self-contained and script-free: inline CSS, no external
-  fonts or images, no JavaScript. `pageCSP` sandboxes reports without
-  `allow-scripts`, so `<script>` and `on*` handlers silently do nothing — this
-  is enforced, not advisory. Render charts as inline SVG.
-- Upload is outward-facing and persists server-side until `delete` — ask before
-  publishing unless the user asked for it.
-- Write generated report files to a scratch dir, not into the repo.
-
-`skills/page-report/SKILL.md` is the fuller agent-facing version of this.
+Agents hand HTML deliverables (plans, reports, analyses) to the user with this
+repo's own CLI: `page-report upload <file> --title "…"`, then show the URL. The
+full flow is in `skills/page-report/SKILL.md`. Uploaded HTML must be
+self-contained and script-free (enforced by `pageCSP`). Never write plans or
+reports into the repo; use a scratch dir.
 
 `CLAUDE.md` is a symlink to this file.

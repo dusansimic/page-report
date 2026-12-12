@@ -1,0 +1,126 @@
+[settings]
+experimental = true       # [daemons] is experimental
+
+[tools]
+go = "1.26.4"            # keep equal to the `go` line in go.mod
+node = "24"              # Dockerfile uses node:24-alpine
+pnpm = "10.33.0"         # keep equal to web/app/package.json packageManager
+"aqua:bufbuild/buf" = "1.76.0"
+"aqua:golangci/golangci-lint" = "2.12.2"  # keep equal to _verify.yml
+"aqua:sqlc-dev/sqlc" = "1.31.1"
+shellcheck = "0.12.0"
+actionlint = "1.7.12"
+pitchfork = "2.38.0"      # supervises [daemons]
+"go:github.com/pressly/goose/v3/cmd/goose" = "3.30.2"
+
+[tasks.gen]
+description = "Lint protos, format them and regenerate Go + TypeScript + sqlc code"
+run = ["buf lint", "buf format -w", "buf generate", "sqlc generate"]
+
+[tasks."web:install"]
+description = "Install frontend dependencies (frozen lockfile)"
+run = "pnpm --dir web/app install --frozen-lockfile"
+
+[tasks."web:build"]
+description = "Build the SPA into web/app/dist (embedded by the server)"
+depends = ["web:install"]
+run = "pnpm --dir web/app build"
+
+[tasks.build]
+description = "Build the dashboard, then all Go packages"
+depends = ["web:build"]
+run = "go build ./..."
+
+[tasks.test]
+description = "Run Go tests with the race detector, leaving two cores free (extra args pass through)"
+run = '''
+n=$(getconf _NPROCESSORS_ONLN)
+p=$(( n > 3 ? n - 2 : 1 ))
+go test -race -p "$p" ./...
+'''
+
+[tasks."lint:go"]
+description = "gofmt check, go mod tidy check, golangci-lint"
+run = '''
+out=$(gofmt -l . | grep -v -e '^gen/' -e '^internal/store/db/' || true)
+[ -z "$out" ] || { echo "gofmt needed:"; echo "$out"; exit 1; }
+go mod tidy -diff
+golangci-lint run ./...
+'''
+
+[tasks."lint:web"]
+description = "Frontend lint and typecheck"
+depends = ["web:install"]
+run = ["pnpm --dir web/app lint", "pnpm --dir web/app typecheck"]
+
+[tasks."lint:proto"]
+description = "buf lint and format check"
+run = ["buf lint", "buf format --diff --exit-code"]
+
+[tasks."lint:sh"]
+description = "shellcheck on tracked shell scripts, actionlint on workflows"
+run = '''
+git ls-files -z '*.sh' | xargs -0 -r shellcheck
+actionlint
+'''
+
+[tasks.lint]
+description = "Run all lint:* tasks"
+depends = ["lint:*"]
+
+[tasks.fmt]
+description = "Format Go, go.mod and protos"
+run = ["gofmt -w .", "go mod tidy", "buf format -w"]
+
+[tasks."check:gen"]
+description = "Regenerate code and fail if gen/, web/app/src/gen or internal/store/db differ"
+run = '''
+buf generate
+sqlc generate
+git diff --exit-code -- gen/ web/app/src/gen/ internal/store/db/ \
+  || { echo "generated code is stale or hand-edited; run 'mise run gen'"; exit 1; }
+'''
+
+# ---------------------------------------------------------------------------
+# Local development stack: `mise run dev`.
+#
+# Every daemon has an automatic port. The primary checkout uses `base`; each
+# linked git worktree adds a slot (1..511) derived from its path, and mise
+# exports the result as <NAME>_PORT. The SQLite file (page-report.db) lives in
+# the worktree root, so worktrees never share a database.
+#
+# Secrets never live here. Put PR_SESSION_SECRET, PR_PROVIDER, PR_GITHUB_* /
+# PR_OIDC_*, PR_ALLOWLIST in gitignored .env.local (or .env), or in config.yml.
+# scripts/dev-env.sh loads the .env files and sets the per-worktree PR_* values
+# (base_url, listen_addr) for the server and web daemons only, so
+# they do not leak into `mise run test`.
+# ---------------------------------------------------------------------------
+
+[daemons.server]
+run = "exec scripts/dev-env.sh go run ./cmd/pr-server"
+port = { auto = true, base = 18080 }
+proxy = false
+ready_cmd = "curl -fsS http://127.0.0.1:$SERVER_PORT/healthz"
+
+[daemons.web]
+run = "exec scripts/dev-env.sh pnpm --dir web/app dev"
+port = { auto = true, base = 15173 }
+proxy = false
+depends = ["server"]
+ready_cmd = "curl -fsS http://localhost:$WEB_PORT/healthz"
+
+[tasks.dev]
+description = "Start the server and Vite dev server; ports are per worktree"
+depends = ["web:install"]
+run = '''
+mise daemons start --all
+echo "open http://localhost:$WEB_PORT  (OAuth callback: http://localhost:$WEB_PORT/auth/callback)"
+'''
+
+[tasks."dev:stop"]
+description = "Stop the server and web daemons of this worktree"
+run = "mise daemons stop"
+
+[tasks."dev:logs"]
+description = "Show daemon logs (pass daemon names or -n N)"
+run = "mise daemons logs"

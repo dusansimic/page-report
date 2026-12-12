@@ -1,15 +1,22 @@
 # Reusable gate. Every build job in ci.yml and release.yml declares
 # `needs: verify`, so nothing compiles or publishes until all of this is green.
-# These checks replace the .pre-commit-config.yaml that used to hold them; the
-# auto-fixing hooks became check-only steps that report and fail rather than
-# rewriting the tree.
+# Tools come from mise (mise.toml + mise.lock, installed with --locked), and
+# the checks call `mise run <task>` so CI and a local checkout run the same
+# commands. The auto-fixing hooks of the old pre-commit setup are check-only
+# steps here: they report and fail rather than rewriting the tree.
 #
-# Depends on tools preinstalled on the GitHub-hosted runner image: yq, jq,
-# shellcheck, du. If a future image drops one, the failure will point here.
+# Depends on tools preinstalled on the GitHub-hosted runner image: yq, jq, du.
+# If a future image drops one, the failure will point here.
 name: _verify
 
 on:
   workflow_call:
+
+# Each job installs only the tools it needs (install_args). Without this,
+# `mise run` would install every other tool in mise.toml on first use,
+# including goose, which compiles from source.
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
 
 jobs:
   lint:
@@ -22,14 +29,15 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v7
+      # Everything but node/pnpm (the `web` job) and goose (a CLI for local
+      # use only; building it from source would slow this job down).
+      - uses: jdx/mise-action@v5
         with:
-          go-version-file: go.mod
-          cache: true
+          version: 2026.11.14
+          install_args: go aqua:bufbuild/buf aqua:golangci/golangci-lint aqua:sqlc-dev/sqlc shellcheck actionlint
 
-      - uses: bufbuild/buf-action@v1
-        with:
-          setup_only: true
+      - name: mise.lock is up to date
+        run: mise lock --check
 
       # ---- generic hygiene ----
       - name: Trailing whitespace
@@ -60,10 +68,9 @@ jobs:
           [ -z "$big" ] || { echo "::error::over 500 KiB: $big"; exit 1; }
 
       # ---- Go ----
-      - name: gofmt
-        run: |
-          out=$(gofmt -l . | grep -v '^gen/' || true)
-          [ -z "$out" ] || { echo "::error::gofmt needed: $out"; exit 1; }
+      # gofmt, `go mod tidy -diff` and golangci-lint (staticcheck, errcheck,
+      # ineffassign, unused, govet).
+      - run: mise run lint:go
 
       # Duplicated by golangci-lint's govet on purpose: costs seconds, and
       # still reports if the golangci config ever fails to load.
@@ -71,25 +78,14 @@ jobs:
 
       - run: go build ./...
 
-      - uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.12.2
+      # ---- shell + workflows (shellcheck, actionlint) ----
+      - run: mise run lint:sh
 
-      # ---- shell ----
-      - name: shellcheck
-        run: git ls-files -z '*.sh' | xargs -0 -r shellcheck
-
-      # ---- workflows ----
-      # Installed from a pinned tag rather than the upstream curl-to-bash
-      # installer, which fetches from main. Go is already set up here.
-      - name: actionlint
-        run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
-          actionlint -color
+      # ---- Dockerfile base images match mise.toml ----
+      - run: sh scripts/check-docker-versions.sh
 
       # ---- proto ----
-      - run: buf lint
-      - run: buf format --diff --exit-code
+      - run: mise run lint:proto
 
       # actions/checkout leaves no local `main` ref on a PR, so `branch=main`
       # cannot resolve. The base SHA is both present in history (fetch-depth 0)
@@ -98,20 +94,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: buf breaking --against ".git#ref=${{ github.event.pull_request.base.sha }}"
 
-      # ---- tree-mutating checks, last so nothing above sees a dirty tree ----
-      - name: go.mod is tidy
-        run: |
-          go mod tidy
-          git diff --exit-code -- go.mod go.sum \
-            || { echo "::error::run 'go mod tidy' and commit the result"; exit 1; }
-
-      # buf writes two trees: Go into gen/ and TypeScript for the SPA into
-      # web/app/src/gen/. Both have to match the proto.
-      - name: gen/ matches proto
-        run: |
-          buf generate
-          git diff --exit-code -- gen/ web/app/src/gen/ \
-            || { echo "::error::gen/ is stale or hand-edited; run 'buf generate'"; exit 1; }
+      # ---- tree-mutating check, last so nothing above sees a dirty tree ----
+      # Regenerates buf output (gen/, web/app/src/gen/) and sqlc output
+      # (internal/store/db/) and fails if any of it differs from the commit.
+      - run: mise run check:gen
 
   # The frontend checks that used to be the web-lint / web-typecheck
   # pre-commit hooks, plus the build that Dockerfile's node stage does.
@@ -119,29 +105,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: web/app
     steps:
       - uses: actions/checkout@v7
 
-      # `defaults.run.working-directory` does not apply to `uses:` steps, so
-      # this has to be pointed at the manifest explicitly — the repo root has
-      # no package.json to read the pnpm version from.
-      - uses: pnpm/action-setup@v6
+      - uses: jdx/mise-action@v5
         with:
-          package_json_file: web/app/package.json
+          version: 2026.11.14
+          install_args: node pnpm
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: web/app/pnpm-lock.yaml
-
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm build
+      - run: mise run lint:web
+      - run: mise run web:build
 
   test:
     runs-on: ubuntu-latest
@@ -150,9 +123,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v7
+      - uses: jdx/mise-action@v5
         with:
-          go-version-file: go.mod
-          cache: true
+          version: 2026.11.14
+          install_args: go
 
-      - run: go test -race ./...
+      - run: mise run test

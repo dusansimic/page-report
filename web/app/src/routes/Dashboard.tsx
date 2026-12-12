@@ -1,5 +1,10 @@
 import { useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  createConnectQueryKey,
+  useMutation,
+  useQuery,
+} from "@connectrpc/connect-query";
 import {
   ChevronDown,
   ChevronRight,
@@ -9,7 +14,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { dashboardClient } from "@/hooks/session";
+import { DashboardService } from "@/gen/pagereport/v1/dashboard_pb";
+import { useUIStore } from "@/stores/ui";
 import { errorMessage } from "@/lib/transport";
 import { absolute, bytes, relative } from "@/lib/format";
 import {
@@ -44,23 +50,6 @@ import {
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
-const pagesKey = ["pages"] as const;
-const expandedKey = "pr.expandedSessions";
-
-/** null means "nothing stored": the caller picks the default. */
-function loadExpanded(): Set<string> | null {
-  try {
-    const raw = localStorage.getItem(expandedKey);
-    if (raw === null) return null;
-    const v: unknown = JSON.parse(raw);
-    return Array.isArray(v)
-      ? new Set(v.filter((x): x is string => typeof x === "string"))
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 export function Dashboard() {
   const queryClient = useQueryClient();
   const [pendingDelete, setPendingDelete] = useState<{
@@ -68,40 +57,36 @@ export function Dashboard() {
     title: string;
   } | null>(null);
 
-  const { data, isPending, error } = useQuery({
-    queryKey: pagesKey,
-    queryFn: () => dashboardClient.listPages({}),
-  });
+  const { data, isPending, error } = useQuery(
+    DashboardService.method.listPages,
+    {},
+  );
 
-  const del = useMutation({
-    mutationFn: (id: string) => dashboardClient.deletePage({ id }),
+  const del = useMutation(DashboardService.method.deletePage, {
     onSuccess: () => {
       toast.success("Report deleted");
       setPendingDelete(null);
-      queryClient.invalidateQueries({ queryKey: pagesKey });
+      queryClient.invalidateQueries({
+        queryKey: createConnectQueryKey({
+          schema: DashboardService.method.listPages,
+          cardinality: undefined,
+        }),
+      });
     },
     onError: (err) => toast.error(errorMessage(err)),
   });
 
   const entries = useMemo(() => groupPages(data?.pages ?? []), [data]);
-  const [stored, setStored] = useState(loadExpanded);
+  const stored = useUIStore((s) => s.expanded);
+  const toggleGroup = useUIStore((s) => s.toggleGroup);
   // Until the user toggles something, the newest group is open.
   const expanded = useMemo(() => {
-    if (stored) return stored;
+    if (stored) return new Set(stored);
     const first = entries.find((e) => e.kind === "group");
     return new Set(first ? [first.key] : []);
   }, [stored, entries]);
 
-  const toggle = (key: string) => {
-    const next = new Set(expanded);
-    if (!next.delete(key)) next.add(key);
-    setStored(next);
-    try {
-      localStorage.setItem(expandedKey, JSON.stringify([...next]));
-    } catch {
-      // storage unavailable: state still works for this visit
-    }
-  };
+  const toggle = (key: string) => toggleGroup(key, [...expanded]);
   const askDelete = (p: PageMeta) =>
     setPendingDelete({ id: p.id, title: p.title || p.id });
 
@@ -196,7 +181,7 @@ export function Dashboard() {
             <AlertDialogAction
               variant="destructive"
               disabled={del.isPending}
-              onClick={() => pendingDelete && del.mutate(pendingDelete.id)}
+              onClick={() => pendingDelete && del.mutate({ id: pendingDelete.id })}
             >
               Delete
             </AlertDialogAction>
