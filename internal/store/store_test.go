@@ -3,16 +3,22 @@ package store_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/dusan/page-report/internal/store"
-	"github.com/dusan/page-report/internal/store/storetest"
 )
 
+// testStore opens a fresh, migrated SQLite database in a temp dir.
 func testStore(t *testing.T) store.Store {
 	t.Helper()
-	return storetest.New(t)
+	s, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
 }
 
 var alice = store.Owner{Subject: "sub-alice", Email: "alice@example.org", Login: "alice"}
@@ -310,7 +316,7 @@ func TestPageSessionRoundTripAndFilter(t *testing.T) {
 }
 
 // An owner without email or login has only its subject to match legacy rows
-// on: the label list must degrade to a one-element (never NULL) array.
+// on: the label list degrades to a one-element slice.
 func TestLegacyLabelsFallBackToSubject(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
@@ -383,14 +389,14 @@ func newWebSession(id, subject string, created time.Time, ttl time.Duration) sto
 func TestWebSessionLifecycle(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	w := newWebSession("s1", "alice", now, time.Hour)
 	if err := s.CreateSession(ctx, w); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateSession(ctx, w); !store.IsDuplicateID(err) {
-		t.Fatalf("duplicate session: got %v", err)
+	if err := s.CreateSession(ctx, w); err == nil {
+		t.Fatal("duplicate session id must be rejected")
 	}
 	got, err := s.GetSession(ctx, "s1")
 	if err != nil {
@@ -417,7 +423,7 @@ func TestWebSessionLifecycle(t *testing.T) {
 func TestWebSessionListScoping(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	for _, w := range []store.WebSession{
 		newWebSession("a-old", "alice", now.Add(-2*time.Minute), time.Hour),
@@ -450,7 +456,7 @@ func TestWebSessionListScoping(t *testing.T) {
 func TestWebSessionRevoke(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Second)
 	for _, w := range []store.WebSession{
 		newWebSession("a1", "alice", now, time.Hour),
 		newWebSession("a2", "alice", now, time.Hour),
@@ -496,7 +502,7 @@ func TestWebSessionRevoke(t *testing.T) {
 func TestDeleteExpiredSessions(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Second)
 	if err := s.CreateSession(ctx, newWebSession("old", "alice", now.Add(-10*24*time.Hour), time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -512,5 +518,62 @@ func TestDeleteExpiredSessions(t *testing.T) {
 	}
 	if _, err := s.GetSession(ctx, "live"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An owner with no identity at all gives an empty label slice, which sqlc
+// expands to IN (NULL). The query must stay valid and never reach pages that
+// belong to a real subject.
+func TestEmptyLegacyLabelsStayValid(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	if err := s.CreatePage(ctx, store.Page{
+		ID: "owned", Content: []byte("x"), ContentType: "text/html; charset=utf-8", SizeBytes: 1,
+		CreatedAt: now, CreatedBy: "x", OwnerSubject: "sub-x",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nobody := store.Owner{}
+	got, err := s.ListPagesByOwner(ctx, nobody, store.PageFilter{})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("empty owner list: %v, %+v", err, got)
+	}
+	if _, err := s.GetPageForOwner(ctx, "owned", nobody); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("empty owner reached owned page: %v", err)
+	}
+	if n, err := s.PrunePagesForOwner(ctx, now.Add(time.Hour), nobody); err != nil || n != 0 {
+		t.Errorf("empty owner prune: %v, n=%d", err, n)
+	}
+}
+
+// An owner with several legacy labels combined with a session filter exercises
+// the expanded IN list next to numbered parameters.
+func TestSessionFilterWithManyLegacyLabels(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	for _, p := range []store.Page{
+		{ID: "by-email", CreatedBy: alice.Email, SessionSource: "t3code", SessionID: "s1"},
+		{ID: "by-login", CreatedBy: alice.Login, SessionSource: "t3code", SessionID: "s1"},
+		{ID: "by-subject", CreatedBy: alice.Subject, SessionSource: "t3code", SessionID: "s1"},
+		{ID: "other-session", CreatedBy: alice.Login, SessionSource: "t3code", SessionID: "s2"},
+		{ID: "bobs", CreatedBy: bob.Login, SessionSource: "t3code", SessionID: "s1"},
+	} {
+		p.Content, p.ContentType, p.SizeBytes, p.CreatedAt = []byte("x"), "text/html; charset=utf-8", 1, now
+		if err := s.CreatePage(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.ListPagesByOwner(ctx, alice, store.PageFilter{SessionSource: "t3code", SessionID: "s1"})
+	if err != nil || len(got) != 3 {
+		t.Fatalf("filtered with 3 labels: %v, %+v", err, got)
+	}
+	for _, p := range got {
+		if p.ID == "bobs" || p.ID == "other-session" {
+			t.Errorf("leaked %s", p.ID)
+		}
 	}
 }

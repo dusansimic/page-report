@@ -22,7 +22,7 @@ flowchart TB
     end
 
     origin --> server["pr-server"]
-    server --> db[("Postgres")]
+    server --> db[("SQLite (/data)")]
 ```
 
 One origin, one binary. The dashboard is a React SPA embedded in the server.
@@ -38,7 +38,6 @@ Report HTML is attacker-controlled by assumption and is quarantined by a
 ```sh
 BASE_DOMAIN=reports.example.org
 PR_BASE_URL=https://reports.example.org
-POSTGRES_PASSWORD=<URL-safe password>   # e.g. openssl rand -hex 24
 PR_SESSION_SECRET=<32+ random bytes>    # e.g. openssl rand -hex 32
 PR_PROVIDER=github                     # or oidc
 PR_ALLOWLIST=your-github-login
@@ -47,14 +46,8 @@ PR_GITHUB_CLIENT_ID=...
 PR_GITHUB_CLIENT_SECRET=...
 ```
 
-   Compose starts a `postgres:19` service (`db`, data in the `pgdata` volume)
-   and passes the server a `PR_DATABASE_URL` built from `POSTGRES_PASSWORD`.
-   Because the password is placed in a URL, it must be URL-safe: use hex or
-   alphanumeric characters only (`openssl rand -hex 24`). `POSTGRES_USER` and
-   `POSTGRES_DB` are optional and default to `page_report`.
-
-3. `docker compose up --build -d`. Caddy terminates TLS. The server waits for
-   the database and applies migrations on start.
+3. `docker compose up --build -d`. Caddy terminates TLS. The server applies
+   database migrations on start.
 4. Open `https://reports.example.org`, sign in, and create a CLI token on the
    **Tokens** page.
 
@@ -239,7 +232,7 @@ see `config.example.yml` for the full commented reference.
 |---|---|---|---|
 | `listen_addr` | `PR_LISTEN_ADDR` | `:8080` | bind address |
 | `base_url` | `PR_BASE_URL` | — | public base URL (everything is served here) |
-| `database_url` | `PR_DATABASE_URL` | — | Postgres connection URL |
+| `db_path` | `PR_DB_PATH` | `page-report.db` | SQLite file |
 | `session_secret` | `PR_SESSION_SECRET` | — | ≥32 bytes, signs the OAuth state cookie (web sessions are stored in the database) |
 | `session_ttl` | `PR_SESSION_TTL` | `24h` | web session lifetime |
 | `max_upload_bytes` | `PR_MAX_UPLOAD_BYTES` | `5242880` | upload size cap |
@@ -252,27 +245,18 @@ see `config.example.yml` for the full commented reference.
 | `oidc.issuer/client_id/client_secret` | `PR_OIDC_*` | — | OIDC client |
 | `dev` | `PR_DEV` | `false` | allow an http base URL locally |
 
-## Upgrading from SQLite
+## Upgrading an existing install
 
-Earlier releases stored everything in a SQLite file in the `data` volume
-(`/data/page-report.db`). The server now needs Postgres. Move the data once:
+Start the new version on the existing data volume. The database upgrades by
+itself on start: older installs were migrated by golang-migrate, and the server
+adopts that history into goose (its current migration tool) before applying
+the new migrations. Pages and CLI tokens are kept. If the database is in a
+failed ("dirty") migration state, the server refuses to start and says so; fix
+or restore the database first.
 
-1. Update `.env` as in the Quickstart (add `POSTGRES_PASSWORD`; `PR_DB_PATH` is
-   gone). Stop the old app: `docker compose stop app`.
-2. Back up the old volume, for example:
-   `docker run --rm -v <project>_data:/data -v "$PWD":/backup alpine tar czf /backup/data-backup.tgz -C /data .`
-   (`docker volume ls` shows the exact volume name).
-3. Start the database: `docker compose up -d db`.
-4. Import:
-   `docker compose run --rm app import-sqlite --from /data/page-report.db`.
-   Compose mounts the `data` volume read-only at `/data` for this. The command
-   reads the same `PR_*` settings as the server and prints the numbers of
-   imported pages and API tokens; compare them with your old install.
-5. Start everything: `docker compose up --build -d`.
-
-Everyone has to log in again: web sessions now live in the database, so old
-session cookies are invalid. CLI tokens and pages are kept. After you check
-the result you can remove the `data` volume mount from `compose.yml`.
+Everyone has to log in once after the upgrade: web sessions now live in the
+database, so old session cookies are invalid. Make a copy of the database
+file first if you want a safe way back.
 
 ## Upgrading from the two-domain layout
 
@@ -352,13 +336,10 @@ Do not weaken them.
 ```sh
 mise install             # Go, Node, pnpm, buf, sqlc, linters (pinned in mise.lock)
 mise run build           # build the dashboard, then all Go packages
-mise run test:db         # Go tests against this worktree's dev database
+mise run test            # Go tests (race detector, leaves two cores free)
 mise run lint            # Go, web, proto, shell and workflow checks
 mise run gen             # after editing proto/, migrations/ or internal/store/queries/
 ```
-
-`mise run test` runs the tests without a database; store tests are then
-skipped. Set `PR_TEST_DATABASE_URL` (or use `test:db`) to run them.
 
 `go build` works on a clean checkout without Node: `web/app/dist` ships a
 `.gitkeep` so the embed resolves, and a server built that way answers the
@@ -370,19 +351,19 @@ runs those tasks.
 
 ### Local development
 
-Needs mise and Docker (or Podman). `mise install` fetches the toolchain, then:
+Needs mise. `mise install` fetches the toolchain, then:
 
 ```sh
-mise run dev        # db container + server + Vite; prints the web URL
-mise run dev:stop   # stop all three
+mise run dev        # server + Vite; prints the web URL
+mise run dev:stop   # stop both
 ```
 
-`mise run dev` uses mise's experimental `[daemons]` (pitchfork). `db` is a
-`postgres:19` container, `server` is `go run ./cmd/pr-server`, `web` is the Vite
-dev server. The browser has to see the SPA and the API on one origin, so Vite
+`mise run dev` uses mise's experimental `[daemons]` (pitchfork). `server` is
+`go run ./cmd/pr-server`, `web` is the Vite dev server. The browser has to see the SPA and the API on one origin, so Vite
 owns the page and proxies the API, auth and report paths to the Go server.
-`scripts/dev-env.sh` sets `dev: true`, `base_url`, `listen_addr` and
-`database_url` for the processes; you only add the secrets.
+`scripts/dev-env.sh` sets `dev: true`, `base_url`, and `listen_addr`
+for the processes; you only add the secrets. The SQLite database is
+`page-report.db` in the worktree root (gitignored).
 
 Create a gitignored `.env.local` (shell `KEY=value` syntax; `.env` also works):
 
@@ -396,14 +377,13 @@ PR_ALLOWLIST=your-github-login
 
 (or put the same keys in `config.yml`; the per-worktree values above win).
 
-**Worktrees.** Ports are automatic: the primary checkout uses 15432 (db), 18080
-(server) and 15173 (web); each linked git worktree adds its own offset, and the
-db container and its data are per worktree. Run `mise env | grep _PORT` to see
+**Worktrees.** Ports are automatic: the primary checkout uses 18080 (server)
+and 15173 (web); each linked git worktree adds its own offset, and each
+worktree has its own database file. Run `mise env | grep _PORT` to see
 them. Several worktrees can run `mise run dev` at the same time.
 
-Other tasks: `dev:logs`, `db:psql`, `db:reset` (wipe this worktree's data),
-`db:url`, and `test:db` (run Go tests against the db container; if
-`PR_TEST_DATABASE_URL` is set it is used instead).
+Other task: `dev:logs`. To reset this worktree's data, stop the daemons and
+delete `page-report.db*`.
 
 **OAuth limitation.** The callback is `base_url + /auth/callback`, and `base_url`
 follows the worktree's web port, so each worktree has a different callback URL

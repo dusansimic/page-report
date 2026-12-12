@@ -19,8 +19,6 @@ import (
 	"github.com/dusan/page-report/internal/config"
 	"github.com/dusan/page-report/internal/server"
 	"github.com/dusan/page-report/internal/store"
-	"github.com/dusan/page-report/internal/store/sqliteimport"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Build metadata, injected via -ldflags "-X main.version=..." by the release
@@ -130,10 +128,6 @@ func main() {
 }
 
 func run() error {
-	if len(os.Args) > 1 && os.Args[1] == "import-sqlite" {
-		return runImportSQLite(os.Args[2:])
-	}
-
 	configPath := flag.String("config", "", "path to YAML config file (default: ./config.yml if present)")
 	showVersion := flag.Bool("version", false, "print build metadata and exit")
 	flag.Parse()
@@ -153,7 +147,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	st, err := store.Open(ctx, cfg.DatabaseURL)
+	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		return err
 	}
@@ -199,32 +193,4 @@ func run() error {
 		}
 		return nil
 	}
-}
-
-// runImportSQLite copies a legacy SQLite database into the configured Postgres
-// database. It is a one-off step for installs that predate the Postgres move.
-func runImportSQLite(args []string) error {
-	fs := flag.NewFlagSet("import-sqlite", flag.ContinueOnError)
-	configPath := fs.String("config", "", "path to YAML config file (default: ./config.yml if present)")
-	from := fs.String("from", "", "path to the old SQLite database file (required)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if *from == "" {
-		return errors.New("import-sqlite: --from <path> is required")
-	}
-
-	cfg, err := config.Load(*configPath)
-	if err != nil {
-		return err
-	}
-	pgCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
-	if err != nil {
-		return fmt.Errorf("parse database_url: %w", err)
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	_, err = sqliteimport.Run(ctx, pgCfg, *from, os.Stdout)
-	return err
 }

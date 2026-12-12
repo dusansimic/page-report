@@ -2,64 +2,50 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
+	_ "modernc.org/sqlite"
 
 	"github.com/dusan/page-report/internal/store/db"
 )
 
-// pgUniqueViolation is the SQLSTATE for a unique constraint violation.
-const pgUniqueViolation = "23505"
-
-type postgresStore struct {
-	pool *pgxpool.Pool
-	q    *db.Queries
+type sqliteStore struct {
+	db *sql.DB
+	q  *db.Queries
 }
 
-// Open connects to the Postgres database at url, applies pending migrations,
-// and returns a Store.
-func Open(ctx context.Context, url string) (Store, error) {
-	cfg, err := pgxpool.ParseConfig(url)
+// Open opens (creating if needed) the SQLite database at path, applies
+// pending migrations, and returns a Store.
+func Open(ctx context.Context, path string) (Store, error) {
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", path)
+	sdb, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse database_url: %w", err)
+		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
-	return OpenConfig(ctx, cfg)
-}
+	// A single connection sidesteps SQLITE_BUSY between concurrent writers.
+	sdb.SetMaxOpenConns(1)
 
-// OpenConfig is Open for an already-parsed pool config. Tests use it to pin
-// the connection's search_path to a private schema.
-func OpenConfig(ctx context.Context, cfg *pgxpool.Config) (Store, error) {
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("open postgres: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("connect to postgres: %w", err)
-	}
-	if err := Migrate(ctx, pool); err != nil {
-		pool.Close()
+	if err := Migrate(ctx, sdb); err != nil {
+		sdb.Close()
 		return nil, err
 	}
-	return &postgresStore{pool: pool, q: db.New(pool)}, nil
+	return &sqliteStore{db: sdb, q: db.New(sdb)}, nil
 }
 
 // IsDuplicateID reports whether err came from inserting an already-used id.
-// The only unique constraint a page insert can hit is its primary key.
 func IsDuplicateID(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolation
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: pages.id")
 }
 
 // legacyLabels returns the non-empty values of o's email, login and subject.
 // Rows predating the owner_subject column carry only a created_by label, so
-// those are what they are matched against. Never nil: a nil slice would encode
-// as SQL NULL.
+// those are what they are matched against. An empty result expands to
+// `IN (NULL)`, which matches nothing: an owner with only a subject matches
+// legacy rows by nothing.
 func legacyLabels(o Owner) []string {
 	labels := []string{}
 	for _, v := range []string{o.Email, o.Login, o.Subject} {
@@ -70,10 +56,31 @@ func legacyLabels(o Owner) []string {
 	return labels
 }
 
-func (s *postgresStore) CreatePage(ctx context.Context, p Page) error {
+// Timestamps are stored as unix seconds (INTEGER); NULL means unset.
+
+func unix(t time.Time) int64 { return t.Unix() }
+
+func fromUnix(n int64) time.Time { return time.Unix(n, 0).UTC() }
+
+func nullUnix(t *time.Time) sql.NullInt64 {
+	if t == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: t.Unix(), Valid: true}
+}
+
+func timePtr(n sql.NullInt64) *time.Time {
+	if !n.Valid {
+		return nil
+	}
+	t := fromUnix(n.Int64)
+	return &t
+}
+
+func (s *sqliteStore) CreatePage(ctx context.Context, p Page) error {
 	err := s.q.CreatePage(ctx, db.CreatePageParams{
 		ID: p.ID, Title: p.Title, Content: p.Content, ContentType: p.ContentType,
-		SizeBytes: p.SizeBytes, CreatedAt: p.CreatedAt, CreatedBy: p.CreatedBy,
+		SizeBytes: p.SizeBytes, CreatedAt: unix(p.CreatedAt), CreatedBy: p.CreatedBy,
 		OwnerSubject: p.OwnerSubject, SessionSource: p.SessionSource,
 		SessionID: p.SessionID, SessionTitle: p.SessionTitle,
 	})
@@ -83,9 +90,9 @@ func (s *postgresStore) CreatePage(ctx context.Context, p Page) error {
 	return nil
 }
 
-func (s *postgresStore) GetPage(ctx context.Context, id string) (Page, error) {
+func (s *sqliteStore) GetPage(ctx context.Context, id string) (Page, error) {
 	row, err := s.q.GetPage(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Page{}, ErrNotFound
 	}
 	if err != nil {
@@ -94,11 +101,11 @@ func (s *postgresStore) GetPage(ctx context.Context, id string) (Page, error) {
 	return pageFromRow(row), nil
 }
 
-func (s *postgresStore) GetPageForOwner(ctx context.Context, id string, o Owner) (Page, error) {
+func (s *sqliteStore) GetPageForOwner(ctx context.Context, id string, o Owner) (Page, error) {
 	row, err := s.q.GetPageForOwner(ctx, db.GetPageForOwnerParams{
 		ID: id, Subject: o.Subject, LegacyLabels: legacyLabels(o),
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Page{}, ErrNotFound
 	}
 	if err != nil {
@@ -107,7 +114,7 @@ func (s *postgresStore) GetPageForOwner(ctx context.Context, id string, o Owner)
 	return pageFromRow(row), nil
 }
 
-func (s *postgresStore) ListPagesByOwner(ctx context.Context, o Owner, f PageFilter) ([]Page, error) {
+func (s *sqliteStore) ListPagesByOwner(ctx context.Context, o Owner, f PageFilter) ([]Page, error) {
 	rows, err := s.q.ListPagesByOwner(ctx, db.ListPagesByOwnerParams{
 		Subject:         o.Subject,
 		LegacyLabels:    legacyLabels(o),
@@ -122,14 +129,14 @@ func (s *postgresStore) ListPagesByOwner(ctx context.Context, o Owner, f PageFil
 	for _, r := range rows {
 		pages = append(pages, Page{
 			ID: r.ID, Title: r.Title, ContentType: r.ContentType, SizeBytes: r.SizeBytes,
-			CreatedAt: r.CreatedAt.UTC(), CreatedBy: r.CreatedBy, OwnerSubject: r.OwnerSubject,
+			CreatedAt: fromUnix(r.CreatedAt), CreatedBy: r.CreatedBy, OwnerSubject: r.OwnerSubject,
 			SessionSource: r.SessionSource, SessionID: r.SessionID, SessionTitle: r.SessionTitle,
 		})
 	}
 	return pages, nil
 }
 
-func (s *postgresStore) DeletePageForOwner(ctx context.Context, id string, o Owner) error {
+func (s *sqliteStore) DeletePageForOwner(ctx context.Context, id string, o Owner) error {
 	n, err := s.q.DeletePageForOwner(ctx, db.DeletePageForOwnerParams{
 		ID: id, Subject: o.Subject, LegacyLabels: legacyLabels(o),
 	})
@@ -142,9 +149,9 @@ func (s *postgresStore) DeletePageForOwner(ctx context.Context, id string, o Own
 	return nil
 }
 
-func (s *postgresStore) PrunePagesForOwner(ctx context.Context, cutoff time.Time, o Owner) (int64, error) {
+func (s *sqliteStore) PrunePagesForOwner(ctx context.Context, cutoff time.Time, o Owner) (int64, error) {
 	n, err := s.q.PrunePagesForOwner(ctx, db.PrunePagesForOwnerParams{
-		Cutoff: cutoff, Subject: o.Subject, LegacyLabels: legacyLabels(o),
+		Cutoff: unix(cutoff), Subject: o.Subject, LegacyLabels: legacyLabels(o),
 	})
 	if err != nil {
 		return 0, fmt.Errorf("prune pages: %w", err)
@@ -155,7 +162,7 @@ func (s *postgresStore) PrunePagesForOwner(ctx context.Context, cutoff time.Time
 func pageFromRow(r db.Page) Page {
 	return Page{
 		ID: r.ID, Title: r.Title, Content: r.Content, ContentType: r.ContentType,
-		SizeBytes: r.SizeBytes, CreatedAt: r.CreatedAt.UTC(), CreatedBy: r.CreatedBy,
+		SizeBytes: r.SizeBytes, CreatedAt: fromUnix(r.CreatedAt), CreatedBy: r.CreatedBy,
 		OwnerSubject: r.OwnerSubject, SessionSource: r.SessionSource,
 		SessionID: r.SessionID, SessionTitle: r.SessionTitle,
 	}
@@ -163,11 +170,11 @@ func pageFromRow(r db.Page) Page {
 
 // --- tokens ---
 
-func (s *postgresStore) CreateToken(ctx context.Context, t Token) error {
+func (s *sqliteStore) CreateToken(ctx context.Context, t Token) error {
 	err := s.q.CreateToken(ctx, db.CreateTokenParams{
 		ID: t.ID, Name: t.Name, TokenHash: t.Hash, OwnerSubject: t.OwnerSubject,
 		OwnerLogin: t.OwnerLogin, OwnerEmail: t.OwnerEmail,
-		CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt,
+		CreatedAt: unix(t.CreatedAt), ExpiresAt: nullUnix(t.ExpiresAt),
 	})
 	if err != nil {
 		return fmt.Errorf("create token %s: %w", t.ID, err)
@@ -175,9 +182,9 @@ func (s *postgresStore) CreateToken(ctx context.Context, t Token) error {
 	return nil
 }
 
-func (s *postgresStore) GetToken(ctx context.Context, id string) (Token, error) {
+func (s *sqliteStore) GetToken(ctx context.Context, id string) (Token, error) {
 	row, err := s.q.GetToken(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Token{}, ErrNotFound
 	}
 	if err != nil {
@@ -186,7 +193,7 @@ func (s *postgresStore) GetToken(ctx context.Context, id string) (Token, error) 
 	return tokenFromRow(row), nil
 }
 
-func (s *postgresStore) ListTokensByOwner(ctx context.Context, subject string) ([]Token, error) {
+func (s *sqliteStore) ListTokensByOwner(ctx context.Context, subject string) ([]Token, error) {
 	rows, err := s.q.ListTokensByOwner(ctx, subject)
 	if err != nil {
 		return nil, fmt.Errorf("list tokens: %w", err)
@@ -198,7 +205,7 @@ func (s *postgresStore) ListTokensByOwner(ctx context.Context, subject string) (
 	return tokens, nil
 }
 
-func (s *postgresStore) UpdateTokenHash(ctx context.Context, id, subject, hash string) error {
+func (s *sqliteStore) UpdateTokenHash(ctx context.Context, id, subject, hash string) error {
 	n, err := s.q.UpdateTokenHash(ctx, db.UpdateTokenHashParams{
 		TokenHash: hash, ID: id, Subject: subject,
 	})
@@ -211,10 +218,10 @@ func (s *postgresStore) UpdateTokenHash(ctx context.Context, id, subject, hash s
 	return nil
 }
 
-func (s *postgresStore) RevokeToken(ctx context.Context, id, subject string) error {
+func (s *sqliteStore) RevokeToken(ctx context.Context, id, subject string) error {
 	now := time.Now().UTC()
 	n, err := s.q.RevokeToken(ctx, db.RevokeTokenParams{
-		RevokedAt: &now, ID: id, Subject: subject,
+		RevokedAt: sql.NullInt64{Int64: now.Unix(), Valid: true}, ID: id, Subject: subject,
 	})
 	if err != nil {
 		return fmt.Errorf("revoke token %s: %w", id, err)
@@ -225,7 +232,7 @@ func (s *postgresStore) RevokeToken(ctx context.Context, id, subject string) err
 	return nil
 }
 
-func (s *postgresStore) DeleteToken(ctx context.Context, id, subject string) error {
+func (s *sqliteStore) DeleteToken(ctx context.Context, id, subject string) error {
 	n, err := s.q.DeleteToken(ctx, db.DeleteTokenParams{ID: id, Subject: subject})
 	if err != nil {
 		return fmt.Errorf("delete token %s: %w", id, err)
@@ -236,8 +243,8 @@ func (s *postgresStore) DeleteToken(ctx context.Context, id, subject string) err
 	return nil
 }
 
-func (s *postgresStore) TouchToken(ctx context.Context, id string, at time.Time) error {
-	if err := s.q.TouchToken(ctx, db.TouchTokenParams{LastUsedAt: &at, ID: id}); err != nil {
+func (s *sqliteStore) TouchToken(ctx context.Context, id string, at time.Time) error {
+	if err := s.q.TouchToken(ctx, db.TouchTokenParams{LastUsedAt: sql.NullInt64{Int64: at.Unix(), Valid: true}, ID: id}); err != nil {
 		return fmt.Errorf("touch token %s: %w", id, err)
 	}
 	return nil
@@ -246,18 +253,18 @@ func (s *postgresStore) TouchToken(ctx context.Context, id string, at time.Time)
 func tokenFromRow(r db.ApiToken) Token {
 	return Token{
 		ID: r.ID, Name: r.Name, Hash: r.TokenHash, OwnerSubject: r.OwnerSubject,
-		OwnerLogin: r.OwnerLogin, OwnerEmail: r.OwnerEmail, CreatedAt: r.CreatedAt.UTC(),
-		LastUsedAt: utcPtr(r.LastUsedAt), ExpiresAt: utcPtr(r.ExpiresAt), RevokedAt: utcPtr(r.RevokedAt),
+		OwnerLogin: r.OwnerLogin, OwnerEmail: r.OwnerEmail, CreatedAt: fromUnix(r.CreatedAt),
+		LastUsedAt: timePtr(r.LastUsedAt), ExpiresAt: timePtr(r.ExpiresAt), RevokedAt: timePtr(r.RevokedAt),
 	}
 }
 
 // --- web sessions ---
 
-func (s *postgresStore) CreateSession(ctx context.Context, w WebSession) error {
+func (s *sqliteStore) CreateSession(ctx context.Context, w WebSession) error {
 	err := s.q.CreateSession(ctx, db.CreateSessionParams{
 		ID: w.ID, SecretHash: w.SecretHash, Subject: w.Subject, Email: w.Email,
-		Login: w.Login, CreatedAt: w.CreatedAt, AuthTime: w.AuthTime,
-		LastSeenAt: w.LastSeenAt, ExpiresAt: w.ExpiresAt, UserAgent: w.UserAgent,
+		Login: w.Login, CreatedAt: unix(w.CreatedAt), AuthTime: unix(w.AuthTime),
+		LastSeenAt: unix(w.LastSeenAt), ExpiresAt: unix(w.ExpiresAt), UserAgent: w.UserAgent,
 	})
 	if err != nil {
 		return fmt.Errorf("create session %s: %w", w.ID, err)
@@ -265,9 +272,9 @@ func (s *postgresStore) CreateSession(ctx context.Context, w WebSession) error {
 	return nil
 }
 
-func (s *postgresStore) GetSession(ctx context.Context, id string) (WebSession, error) {
+func (s *sqliteStore) GetSession(ctx context.Context, id string) (WebSession, error) {
 	row, err := s.q.GetSession(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return WebSession{}, ErrNotFound
 	}
 	if err != nil {
@@ -276,16 +283,16 @@ func (s *postgresStore) GetSession(ctx context.Context, id string) (WebSession, 
 	return sessionFromRow(row), nil
 }
 
-func (s *postgresStore) TouchSession(ctx context.Context, id string, at time.Time) error {
-	if err := s.q.TouchSession(ctx, db.TouchSessionParams{LastSeenAt: at, ID: id}); err != nil {
+func (s *sqliteStore) TouchSession(ctx context.Context, id string, at time.Time) error {
+	if err := s.q.TouchSession(ctx, db.TouchSessionParams{LastSeenAt: unix(at), ID: id}); err != nil {
 		return fmt.Errorf("touch session %s: %w", id, err)
 	}
 	return nil
 }
 
-func (s *postgresStore) ListSessions(ctx context.Context, subject string, now time.Time) ([]WebSession, error) {
+func (s *sqliteStore) ListSessions(ctx context.Context, subject string, now time.Time) ([]WebSession, error) {
 	rows, err := s.q.ListActiveSessionsBySubject(ctx, db.ListActiveSessionsBySubjectParams{
-		Subject: subject, Now: now,
+		Subject: subject, Now: unix(now),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
@@ -293,17 +300,17 @@ func (s *postgresStore) ListSessions(ctx context.Context, subject string, now ti
 	return sessionsFromRows(rows), nil
 }
 
-func (s *postgresStore) ListAllSessions(ctx context.Context, now time.Time) ([]WebSession, error) {
-	rows, err := s.q.ListActiveSessions(ctx, now)
+func (s *sqliteStore) ListAllSessions(ctx context.Context, now time.Time) ([]WebSession, error) {
+	rows, err := s.q.ListActiveSessions(ctx, unix(now))
 	if err != nil {
 		return nil, fmt.Errorf("list all sessions: %w", err)
 	}
 	return sessionsFromRows(rows), nil
 }
 
-func (s *postgresStore) RevokeSession(ctx context.Context, id string) error {
+func (s *sqliteStore) RevokeSession(ctx context.Context, id string) error {
 	now := time.Now().UTC()
-	n, err := s.q.RevokeSession(ctx, db.RevokeSessionParams{RevokedAt: &now, ID: id})
+	n, err := s.q.RevokeSession(ctx, db.RevokeSessionParams{RevokedAt: sql.NullInt64{Int64: now.Unix(), Valid: true}, ID: id})
 	if err != nil {
 		return fmt.Errorf("revoke session %s: %w", id, err)
 	}
@@ -313,10 +320,10 @@ func (s *postgresStore) RevokeSession(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s *postgresStore) RevokeSessionForSubject(ctx context.Context, id, subject string) error {
+func (s *sqliteStore) RevokeSessionForSubject(ctx context.Context, id, subject string) error {
 	now := time.Now().UTC()
 	n, err := s.q.RevokeSessionForSubject(ctx, db.RevokeSessionForSubjectParams{
-		RevokedAt: &now, ID: id, Subject: subject,
+		RevokedAt: sql.NullInt64{Int64: now.Unix(), Valid: true}, ID: id, Subject: subject,
 	})
 	if err != nil {
 		return fmt.Errorf("revoke session %s: %w", id, err)
@@ -327,10 +334,10 @@ func (s *postgresStore) RevokeSessionForSubject(ctx context.Context, id, subject
 	return nil
 }
 
-func (s *postgresStore) RevokeSessionsForSubject(ctx context.Context, subject string) (int64, error) {
+func (s *sqliteStore) RevokeSessionsForSubject(ctx context.Context, subject string) (int64, error) {
 	now := time.Now().UTC()
 	n, err := s.q.RevokeSessionsForSubject(ctx, db.RevokeSessionsForSubjectParams{
-		RevokedAt: &now, Subject: subject,
+		RevokedAt: sql.NullInt64{Int64: now.Unix(), Valid: true}, Subject: subject,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("revoke sessions: %w", err)
@@ -338,8 +345,8 @@ func (s *postgresStore) RevokeSessionsForSubject(ctx context.Context, subject st
 	return n, nil
 }
 
-func (s *postgresStore) DeleteExpiredSessions(ctx context.Context, before time.Time) (int64, error) {
-	n, err := s.q.DeleteExpiredSessions(ctx, before)
+func (s *sqliteStore) DeleteExpiredSessions(ctx context.Context, before time.Time) (int64, error) {
+	n, err := s.q.DeleteExpiredSessions(ctx, unix(before))
 	if err != nil {
 		return 0, fmt.Errorf("delete expired sessions: %w", err)
 	}
@@ -349,9 +356,9 @@ func (s *postgresStore) DeleteExpiredSessions(ctx context.Context, before time.T
 func sessionFromRow(r db.WebSession) WebSession {
 	return WebSession{
 		ID: r.ID, SecretHash: r.SecretHash, Subject: r.Subject, Email: r.Email,
-		Login: r.Login, CreatedAt: r.CreatedAt.UTC(), AuthTime: r.AuthTime.UTC(),
-		LastSeenAt: r.LastSeenAt.UTC(), ExpiresAt: r.ExpiresAt.UTC(),
-		UserAgent: r.UserAgent, RevokedAt: utcPtr(r.RevokedAt),
+		Login: r.Login, CreatedAt: fromUnix(r.CreatedAt), AuthTime: fromUnix(r.AuthTime),
+		LastSeenAt: fromUnix(r.LastSeenAt), ExpiresAt: fromUnix(r.ExpiresAt),
+		UserAgent: r.UserAgent, RevokedAt: timePtr(r.RevokedAt),
 	}
 }
 
@@ -363,19 +370,10 @@ func sessionsFromRows(rows []db.WebSession) []WebSession {
 	return out
 }
 
-func utcPtr(t *time.Time) *time.Time {
-	if t == nil {
-		return nil
-	}
-	u := t.UTC()
-	return &u
+func (s *sqliteStore) Ping(ctx context.Context) error {
+	return s.db.PingContext(ctx)
 }
 
-func (s *postgresStore) Ping(ctx context.Context) error {
-	return s.q.Ping(ctx)
-}
-
-func (s *postgresStore) Close() error {
-	s.pool.Close()
-	return nil
+func (s *sqliteStore) Close() error {
+	return s.db.Close()
 }

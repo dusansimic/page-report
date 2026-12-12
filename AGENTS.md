@@ -16,15 +16,13 @@ two binaries.
 | `gen/` | buf-generated code — **never hand-edit** |
 | `internal/config` | viper config: YAML + `PR_*` env overrides |
 | `internal/auth` | goth web login, session cookie, CLI token mint/validate, allowlist |
-| `internal/store` | Postgres persistence: pgx pool, goose runner (`migrate.go`) |
+| `internal/store` | SQLite persistence (modernc.org/sqlite, no cgo) over sqlc; goose runner + golang-migrate bridge (`migrate.go`) |
 | `internal/store/queries` | sqlc input: hand-written SQL, one file per table group |
 | `internal/store/db` | sqlc output — **never hand-edit** |
-| `internal/store/storetest` | test helper: private Postgres schema per test (tests only) |
-| `internal/store/sqliteimport` | one-off SQLite → Postgres copy for `pr-server import-sqlite` |
 | `internal/server` | HTTP surface: one mux, both RPC services, SPA + page serving |
 | `internal/client` | CLI-side: token store, XDG config file, connect client |
 | `web/app` | React SPA (Vite + TS); `dist` is embedded into the server |
-| `migrations/` | goose SQL migrations (`00001_init.sql`, ...), embedded into the binary; also sqlc's schema |
+| `migrations/` | goose SQL migrations (`00001_create_pages.sql`, ...), embedded into the binary; also sqlc's schema |
 | `mise.toml`, `mise.lock` | tool versions, tasks and dev daemons (`mise run <task>`) |
 | `sqlc.yaml` | sqlc config (schema = `migrations/`, queries = `internal/store/queries`) |
 | `scripts/` | `dev-env.sh` (per-worktree env for dev daemons), `check-docker-versions.sh` (CI) |
@@ -32,8 +30,7 @@ two binaries.
 | `install.sh` | POSIX curl-to-shell installer for the CLI |
 
 Package boundaries: `internal/client` is imported only by `cmd/page-report`;
-`internal/server` and `internal/store` (including `sqliteimport`) only by
-`cmd/pr-server`; `internal/store/storetest` only by tests.
+`internal/server` and `internal/store` only by `cmd/pr-server`.
 `internal/config` and `internal/auth` are shared.
 
 ## Contract-first workflow
@@ -60,26 +57,48 @@ reads the same directory as its schema, so after a migration or a change under
 `internal/store/queries/` run `mise run gen`; `internal/store/db` is generated,
 never hand-edit it.
 
-Installs that still have the old SQLite file move their data once with
-`pr-server import-sqlite --from <file>` (`internal/store/sqliteimport`, the only
-user of the SQLite driver). README "Upgrading from SQLite" has the procedure.
+### History and the golang-migrate bridge
+
+Files `00001`-`00004` are the original golang-migrate migrations, merged into
+goose `Up`/`Down` sections with **identical SQL**; `00005` adds the partial
+legacy-owner index and `00006` the `web_sessions` table. Never edit any applied
+file, including `00001`-`00004`: production databases already ran them.
+
+Existing installs were migrated by golang-migrate (table `schema_migrations`,
+version 4). `Migrate` in `internal/store/migrate.go` runs `bridgeLegacy` before
+goose: if `schema_migrations` exists and goose's `goose_db_version` does not, it
+refuses a dirty row with an operator-facing error, otherwise creates goose's
+version table through goose's own store API and records versions 0..N. Goose
+then runs only the remaining files. `schema_migrations` is left in place.
+Fresh databases skip the bridge. Fixtures for the original SQL live in
+`internal/store/testdata/`, used by `migrate_test.go`.
 
 ## Database
 
-Postgres, through a pgx pool (`database_url`). Queries are written by hand in
-`internal/store/queries/*.sql` and compiled by sqlc into `internal/store/db`.
-Tables: pages, API tokens, web sessions.
+SQLite file (`db_path`, `PR_DB_PATH`, default `page-report.db`) through
+`database/sql` and `modernc.org/sqlite`; the build stays `CGO_ENABLED=0`.
+`Open` sets WAL, `busy_timeout(5000)`, `foreign_keys(ON)` and a single
+connection. Queries are written by hand in `internal/store/queries/*.sql` and
+compiled by sqlc (engine `sqlite`) into `internal/store/db`. Tables: pages, API
+tokens, web sessions. Timestamps are INTEGER unix seconds; the store layer
+converts to and from UTC `time.Time`, and NULL means unset.
 
 - **Owner predicate** is static SQL, not built at run time:
-  `owner_subject = @subject OR (owner_subject = '' AND created_by = ANY(@legacy_labels))`.
-  `legacy_labels` is never nil (a nil slice encodes as SQL `NULL` and would
-  match nothing); `legacyLabels` in `internal/store/postgres.go` guarantees it.
-  The partial index `idx_pages_legacy_created_by` serves the legacy branch.
-- A session filter is always ANDed onto the owner predicate.
-- **Tests** need `PR_TEST_DATABASE_URL`; each test gets a private schema
-  (`internal/store/storetest`). Unset means skip, except under `CI=true`, where
-  it fails. `mise run test:db` runs the tests against this worktree's dev db.
-  CI uses a `postgres:19` service container.
+  `owner_subject = @subject OR (owner_subject = '' AND created_by IN (sqlc.slice('legacy_labels')))`.
+  sqlc expands the slice at run time; an EMPTY slice becomes `IN (NULL)`, which
+  matches nothing, so an owner with only a subject still works
+  (`legacyLabels` in `internal/store/sqlite.go` returns the non-empty email,
+  login and subject). The partial index `idx_pages_legacy_created_by` serves
+  the legacy branch.
+- sqlc emits the expanded slice as anonymous `?` after numbered `?N`
+  parameters, so a numbered parameter written AFTER the slice in a query
+  collides with the slice values. Keep `sqlc.slice` as the last parameter of
+  the query (see `ListPagesByOwner`).
+- A session filter is always ANDed onto the owner predicate
+  (`filter_by_session` boolean).
+- `ListPagesByOwner` never selects `content`.
+- **Tests** use a file-backed SQLite database in `t.TempDir()`: no env var, no
+  skip.
 
 ## Config
 
@@ -107,7 +126,7 @@ Two entry points over three reusable workflows. The `_`-prefixed ones are
 |---|---|---|
 | `ci.yml` | push `main`, every PR, dispatch | verify, then build CLI + image. On a push to `main` also pushes the image to GHCR as `main` + `sha-<sha>`. Never releases, never moves `latest`. |
 | `release.yml` | push tag `v*`, dispatch with a tag | verify, build, then publish a GitHub Release and push the image to GHCR. Only workflow with `contents: write`, and the only one that moves `latest`/`X.Y`. |
-| `_verify.yml` | reusable | `lint` + `test` jobs (+ `web`). Tools come from `jdx/mise-action` (`mise.lock`, `--locked`) and steps call `mise run <task>`, so CI matches local. Includes golangci-lint, actionlint, `mise lock --check`, `check:gen` drift (buf + sqlc) and `scripts/check-docker-versions.sh`; `test` has a `postgres:19` service. |
+| `_verify.yml` | reusable | `lint` + `test` jobs (+ `web`). Tools come from `jdx/mise-action` (`mise.lock`, `--locked`) and steps call `mise run <task>`, so CI matches local. Includes golangci-lint, actionlint, `mise lock --check`, `check:gen` drift (buf + sqlc) and `scripts/check-docker-versions.sh`; `test` needs no services. |
 | `_build-cli.yml` | reusable | 4× `GOOS`/`GOARCH` matrix, uploads artifacts. |
 | `_build-image.yml` | reusable | one native runner per arch, by-digest push, merge job builds the manifest list. |
 
@@ -348,7 +367,6 @@ Tools and tasks come from mise: `mise install` once, then `mise run <task>`.
 | `gen` | buf lint + format + generate, sqlc generate |
 | `build` | build the SPA, then `go build ./...` |
 | `test` | `go test -race`, leaves two cores free; extra args pass through |
-| `test:db` | `test` against this worktree's dev db (`PR_TEST_DATABASE_URL` wins if set) |
 | `lint` | all `lint:*` |
 | `lint:go` | gofmt, `go mod tidy` diff, golangci-lint |
 | `lint:web` | frontend lint + typecheck |
@@ -357,32 +375,31 @@ Tools and tasks come from mise: `mise install` once, then `mise run <task>`.
 | `fmt` | gofmt, `go mod tidy`, buf format |
 | `check:gen` | regenerate, fail if `gen/`, `web/app/src/gen` or `internal/store/db` differ |
 | `dev`, `dev:stop`, `dev:logs` | start / stop / show logs of the dev daemons |
-| `db:url`, `db:psql`, `db:reset` | print the dev db URL, open psql, wipe and restart the db |
 
 CI (`_verify.yml`) is the gate and runs these same tasks. Local fixes for what
 it reports: `mise run fmt` (gofmt, tidy, buf format), `mise run gen` (stale
 generated code), `mise run lint` to reproduce any lint failure. `docker compose
 up --build` runs the full stack behind Caddy.
 
-Local dev: `mise run dev` starts three mise daemons (experimental `[daemons]`,
-run by pitchfork): `db` (`postgres:19` container), `server` (`go run
-./cmd/pr-server`) and `web` (Vite). Each has an automatic port (`DB_PORT`,
-`SERVER_PORT`, `WEB_PORT`, bases 15432/18080/15173): the primary checkout uses
-the base, every linked git worktree adds its own slot, and the db container
-name and data dir are per worktree, so worktrees never collide. The Vite dev
+Local dev: `mise run dev` starts two mise daemons (experimental `[daemons]`,
+run by pitchfork): `server` (`go run ./cmd/pr-server`) and `web` (Vite). Each
+has an automatic port (`SERVER_PORT`, `WEB_PORT`, bases 18080/15173): the
+primary checkout uses the base and every linked git worktree adds its own slot.
+The SQLite file is the default `page-report.db` in the worktree root
+(gitignored), so worktrees never share a database. The Vite dev
 server owns the origin (`http://localhost:$WEB_PORT`) and proxies
 `/pagereport.v1.*`, `/auth`, `/p` and `/healthz` to the Go server, so the
 browser sees one origin as it would in production. `scripts/dev-env.sh` sets
-`PR_DEV`, `PR_BASE_URL`, `PR_LISTEN_ADDR`, `PR_DATABASE_URL` for the `server`
+`PR_DEV`, `PR_BASE_URL`, `PR_LISTEN_ADDR` for the `server`
 and `web` daemons only (never in mise `[env]`, they would leak into `go test`)
 and sources the optional `.env` / `.env.local` first. Secrets (`PR_SESSION_SECRET`,
 provider settings, allowlist) go there or in `config.yml`; never in `mise.toml`.
 The OAuth callback is `base_url + /auth/callback`, so it differs per
 worktree: see README "Local development".
 
-Compose requires `POSTGRES_PASSWORD` and interpolates it into `PR_DATABASE_URL`,
-so it must be URL-safe. Compose reads secrets from `.env`, which is gitignored
-— keep OAuth client secrets and `PR_SESSION_SECRET` out of commits.
+Compose reads secrets from `.env`, which is gitignored — keep OAuth client
+secrets and `PR_SESSION_SECRET` out of commits. Compose stores the SQLite file
+in the `data` volume (`PR_DB_PATH=/data/page-report.db`).
 
 ## Publishing reports with `page-report`
 

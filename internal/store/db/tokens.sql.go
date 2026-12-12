@@ -7,14 +7,14 @@ package db
 
 import (
 	"context"
-	"time"
+	"database/sql"
 )
 
 const createToken = `-- name: CreateToken :exec
 INSERT INTO api_tokens (id, name, token_hash, owner_subject, owner_login, owner_email,
                         created_at, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6,
-        $7, $8)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6,
+        ?7, ?8)
 `
 
 type CreateTokenParams struct {
@@ -24,12 +24,12 @@ type CreateTokenParams struct {
 	OwnerSubject string
 	OwnerLogin   string
 	OwnerEmail   string
-	CreatedAt    time.Time
-	ExpiresAt    *time.Time
+	CreatedAt    int64
+	ExpiresAt    sql.NullInt64
 }
 
 func (q *Queries) CreateToken(ctx context.Context, arg CreateTokenParams) error {
-	_, err := q.db.Exec(ctx, createToken,
+	_, err := q.db.ExecContext(ctx, createToken,
 		arg.ID,
 		arg.Name,
 		arg.TokenHash,
@@ -44,7 +44,7 @@ func (q *Queries) CreateToken(ctx context.Context, arg CreateTokenParams) error 
 
 const deleteToken = `-- name: DeleteToken :execrows
 DELETE FROM api_tokens
-WHERE id = $1 AND owner_subject = $2
+WHERE id = ?1 AND owner_subject = ?2
 `
 
 type DeleteTokenParams struct {
@@ -53,22 +53,22 @@ type DeleteTokenParams struct {
 }
 
 func (q *Queries) DeleteToken(ctx context.Context, arg DeleteTokenParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteToken, arg.ID, arg.Subject)
+	result, err := q.db.ExecContext(ctx, deleteToken, arg.ID, arg.Subject)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const getToken = `-- name: GetToken :one
 SELECT id, name, token_hash, owner_subject, owner_login, owner_email,
        created_at, last_used_at, expires_at, revoked_at
 FROM api_tokens
-WHERE id = $1
+WHERE id = ?1
 `
 
 func (q *Queries) GetToken(ctx context.Context, id string) (ApiToken, error) {
-	row := q.db.QueryRow(ctx, getToken, id)
+	row := q.db.QueryRowContext(ctx, getToken, id)
 	var i ApiToken
 	err := row.Scan(
 		&i.ID,
@@ -89,12 +89,12 @@ const listTokensByOwner = `-- name: ListTokensByOwner :many
 SELECT id, name, token_hash, owner_subject, owner_login, owner_email,
        created_at, last_used_at, expires_at, revoked_at
 FROM api_tokens
-WHERE owner_subject = $1
+WHERE owner_subject = ?1
 ORDER BY created_at DESC, id
 `
 
 func (q *Queries) ListTokensByOwner(ctx context.Context, subject string) ([]ApiToken, error) {
-	rows, err := q.db.Query(ctx, listTokensByOwner, subject)
+	rows, err := q.db.QueryContext(ctx, listTokensByOwner, subject)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +118,9 @@ func (q *Queries) ListTokensByOwner(ctx context.Context, subject string) ([]ApiT
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -126,42 +129,42 @@ func (q *Queries) ListTokensByOwner(ctx context.Context, subject string) ([]ApiT
 
 const revokeToken = `-- name: RevokeToken :execrows
 UPDATE api_tokens
-SET revoked_at = $1
-WHERE id = $2 AND owner_subject = $3 AND revoked_at IS NULL
+SET revoked_at = ?1
+WHERE id = ?2 AND owner_subject = ?3 AND revoked_at IS NULL
 `
 
 type RevokeTokenParams struct {
-	RevokedAt *time.Time
+	RevokedAt sql.NullInt64
 	ID        string
 	Subject   string
 }
 
 func (q *Queries) RevokeToken(ctx context.Context, arg RevokeTokenParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revokeToken, arg.RevokedAt, arg.ID, arg.Subject)
+	result, err := q.db.ExecContext(ctx, revokeToken, arg.RevokedAt, arg.ID, arg.Subject)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const touchToken = `-- name: TouchToken :exec
-UPDATE api_tokens SET last_used_at = $1 WHERE id = $2
+UPDATE api_tokens SET last_used_at = ?1 WHERE id = ?2
 `
 
 type TouchTokenParams struct {
-	LastUsedAt *time.Time
+	LastUsedAt sql.NullInt64
 	ID         string
 }
 
 func (q *Queries) TouchToken(ctx context.Context, arg TouchTokenParams) error {
-	_, err := q.db.Exec(ctx, touchToken, arg.LastUsedAt, arg.ID)
+	_, err := q.db.ExecContext(ctx, touchToken, arg.LastUsedAt, arg.ID)
 	return err
 }
 
 const updateTokenHash = `-- name: UpdateTokenHash :execrows
 UPDATE api_tokens
-SET token_hash = $1, revoked_at = NULL, last_used_at = NULL
-WHERE id = $2 AND owner_subject = $3
+SET token_hash = ?1, revoked_at = NULL, last_used_at = NULL
+WHERE id = ?2 AND owner_subject = ?3
 `
 
 type UpdateTokenHashParams struct {
@@ -173,9 +176,9 @@ type UpdateTokenHashParams struct {
 // Clearing revoked_at and last_used_at makes a rotated token read as the
 // fresh credential it is, rather than inheriting the old one's history.
 func (q *Queries) UpdateTokenHash(ctx context.Context, arg UpdateTokenHashParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateTokenHash, arg.TokenHash, arg.ID, arg.Subject)
+	result, err := q.db.ExecContext(ctx, updateTokenHash, arg.TokenHash, arg.ID, arg.Subject)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }

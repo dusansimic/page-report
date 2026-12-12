@@ -7,14 +7,14 @@ package db
 
 import (
 	"context"
-	"time"
+	"database/sql"
 )
 
 const createSession = `-- name: CreateSession :exec
 INSERT INTO web_sessions (id, secret_hash, subject, email, login, created_at,
                           auth_time, last_seen_at, expires_at, user_agent)
-VALUES ($1, $2, $3, $4, $5, $6,
-        $7, $8, $9, $10)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6,
+        ?7, ?8, ?9, ?10)
 `
 
 type CreateSessionParams struct {
@@ -23,15 +23,15 @@ type CreateSessionParams struct {
 	Subject    string
 	Email      string
 	Login      string
-	CreatedAt  time.Time
-	AuthTime   time.Time
-	LastSeenAt time.Time
-	ExpiresAt  time.Time
+	CreatedAt  int64
+	AuthTime   int64
+	LastSeenAt int64
+	ExpiresAt  int64
 	UserAgent  string
 }
 
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) error {
-	_, err := q.db.Exec(ctx, createSession,
+	_, err := q.db.ExecContext(ctx, createSession,
 		arg.ID,
 		arg.SecretHash,
 		arg.Subject,
@@ -47,26 +47,26 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) er
 }
 
 const deleteExpiredSessions = `-- name: DeleteExpiredSessions :execrows
-DELETE FROM web_sessions WHERE expires_at < $1
+DELETE FROM web_sessions WHERE expires_at < ?1
 `
 
-func (q *Queries) DeleteExpiredSessions(ctx context.Context, before time.Time) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteExpiredSessions, before)
+func (q *Queries) DeleteExpiredSessions(ctx context.Context, before int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredSessions, before)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const getSession = `-- name: GetSession :one
 SELECT id, secret_hash, subject, email, login, created_at, auth_time,
        last_seen_at, expires_at, user_agent, revoked_at
 FROM web_sessions
-WHERE id = $1
+WHERE id = ?1
 `
 
 func (q *Queries) GetSession(ctx context.Context, id string) (WebSession, error) {
-	row := q.db.QueryRow(ctx, getSession, id)
+	row := q.db.QueryRowContext(ctx, getSession, id)
 	var i WebSession
 	err := row.Scan(
 		&i.ID,
@@ -88,12 +88,12 @@ const listActiveSessions = `-- name: ListActiveSessions :many
 SELECT id, secret_hash, subject, email, login, created_at, auth_time,
        last_seen_at, expires_at, user_agent, revoked_at
 FROM web_sessions
-WHERE revoked_at IS NULL AND expires_at > $1
+WHERE revoked_at IS NULL AND expires_at > ?1
 ORDER BY created_at DESC, id
 `
 
-func (q *Queries) ListActiveSessions(ctx context.Context, now time.Time) ([]WebSession, error) {
-	rows, err := q.db.Query(ctx, listActiveSessions, now)
+func (q *Queries) ListActiveSessions(ctx context.Context, now int64) ([]WebSession, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveSessions, now)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +117,9 @@ func (q *Queries) ListActiveSessions(ctx context.Context, now time.Time) ([]WebS
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -128,17 +131,17 @@ const listActiveSessionsBySubject = `-- name: ListActiveSessionsBySubject :many
 SELECT id, secret_hash, subject, email, login, created_at, auth_time,
        last_seen_at, expires_at, user_agent, revoked_at
 FROM web_sessions
-WHERE subject = $1 AND revoked_at IS NULL AND expires_at > $2
+WHERE subject = ?1 AND revoked_at IS NULL AND expires_at > ?2
 ORDER BY created_at DESC, id
 `
 
 type ListActiveSessionsBySubjectParams struct {
 	Subject string
-	Now     time.Time
+	Now     int64
 }
 
 func (q *Queries) ListActiveSessionsBySubject(ctx context.Context, arg ListActiveSessionsBySubjectParams) ([]WebSession, error) {
-	rows, err := q.db.Query(ctx, listActiveSessionsBySubject, arg.Subject, arg.Now)
+	rows, err := q.db.QueryContext(ctx, listActiveSessionsBySubject, arg.Subject, arg.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +166,9 @@ func (q *Queries) ListActiveSessionsBySubject(ctx context.Context, arg ListActiv
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -171,72 +177,72 @@ func (q *Queries) ListActiveSessionsBySubject(ctx context.Context, arg ListActiv
 
 const revokeSession = `-- name: RevokeSession :execrows
 UPDATE web_sessions
-SET revoked_at = $1
-WHERE id = $2 AND revoked_at IS NULL
+SET revoked_at = ?1
+WHERE id = ?2 AND revoked_at IS NULL
 `
 
 type RevokeSessionParams struct {
-	RevokedAt *time.Time
+	RevokedAt sql.NullInt64
 	ID        string
 }
 
 func (q *Queries) RevokeSession(ctx context.Context, arg RevokeSessionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revokeSession, arg.RevokedAt, arg.ID)
+	result, err := q.db.ExecContext(ctx, revokeSession, arg.RevokedAt, arg.ID)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const revokeSessionForSubject = `-- name: RevokeSessionForSubject :execrows
 UPDATE web_sessions
-SET revoked_at = $1
-WHERE id = $2 AND subject = $3 AND revoked_at IS NULL
+SET revoked_at = ?1
+WHERE id = ?2 AND subject = ?3 AND revoked_at IS NULL
 `
 
 type RevokeSessionForSubjectParams struct {
-	RevokedAt *time.Time
+	RevokedAt sql.NullInt64
 	ID        string
 	Subject   string
 }
 
 func (q *Queries) RevokeSessionForSubject(ctx context.Context, arg RevokeSessionForSubjectParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revokeSessionForSubject, arg.RevokedAt, arg.ID, arg.Subject)
+	result, err := q.db.ExecContext(ctx, revokeSessionForSubject, arg.RevokedAt, arg.ID, arg.Subject)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const revokeSessionsForSubject = `-- name: RevokeSessionsForSubject :execrows
 UPDATE web_sessions
-SET revoked_at = $1
-WHERE subject = $2 AND revoked_at IS NULL
+SET revoked_at = ?1
+WHERE subject = ?2 AND revoked_at IS NULL
 `
 
 type RevokeSessionsForSubjectParams struct {
-	RevokedAt *time.Time
+	RevokedAt sql.NullInt64
 	Subject   string
 }
 
 func (q *Queries) RevokeSessionsForSubject(ctx context.Context, arg RevokeSessionsForSubjectParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revokeSessionsForSubject, arg.RevokedAt, arg.Subject)
+	result, err := q.db.ExecContext(ctx, revokeSessionsForSubject, arg.RevokedAt, arg.Subject)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const touchSession = `-- name: TouchSession :exec
-UPDATE web_sessions SET last_seen_at = $1 WHERE id = $2
+UPDATE web_sessions SET last_seen_at = ?1 WHERE id = ?2
 `
 
 type TouchSessionParams struct {
-	LastSeenAt time.Time
+	LastSeenAt int64
 	ID         string
 }
 
 func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) error {
-	_, err := q.db.Exec(ctx, touchSession, arg.LastSeenAt, arg.ID)
+	_, err := q.db.ExecContext(ctx, touchSession, arg.LastSeenAt, arg.ID)
 	return err
 }

@@ -5,7 +5,7 @@
 package db
 
 import (
-	"time"
+	"database/sql"
 )
 
 type ApiToken struct {
@@ -15,10 +15,10 @@ type ApiToken struct {
 	OwnerSubject string
 	OwnerLogin   string
 	OwnerEmail   string
-	CreatedAt    time.Time
-	LastUsedAt   *time.Time
-	ExpiresAt    *time.Time
-	RevokedAt    *time.Time
+	CreatedAt    int64
+	LastUsedAt   sql.NullInt64
+	ExpiresAt    sql.NullInt64
+	RevokedAt    sql.NullInt64
 }
 
 type Page struct {
@@ -27,7 +27,7 @@ type Page struct {
 	Content       []byte
 	ContentType   string
 	SizeBytes     int64
-	CreatedAt     time.Time
+	CreatedAt     int64
 	CreatedBy     string
 	OwnerSubject  string
 	SessionSource string
@@ -41,10 +41,10 @@ type WebSession struct {
 	Subject    string
 	Email      string
 	Login      string
-	CreatedAt  time.Time
-	AuthTime   time.Time
-	LastSeenAt time.Time
-	ExpiresAt  time.Time
+	CreatedAt  int64
+	AuthTime   int64
+	LastSeenAt int64
+	ExpiresAt  int64
 	UserAgent  string
-	RevokedAt  *time.Time
+	RevokedAt  sql.NullInt64
 }

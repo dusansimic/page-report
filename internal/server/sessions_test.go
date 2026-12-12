@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,6 @@ import (
 	"github.com/dusan/page-report/internal/auth"
 	"github.com/dusan/page-report/internal/config"
 	"github.com/dusan/page-report/internal/store"
-	"github.com/dusan/page-report/internal/store/storetest"
 )
 
 // authSessions adapts store.Store to auth.SessionStore, like cmd/pr-server.
@@ -61,7 +61,11 @@ type sessionEnv struct {
 // manager. alice is an admin; bob and carol are plain users.
 func newSessionEnv(t *testing.T) *sessionEnv {
 	t.Helper()
-	st := storetest.New(t)
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
 	cfg := &config.Config{
 		BaseURL:               baseURL,
 		SessionTTL:            time.Hour,

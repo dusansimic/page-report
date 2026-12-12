@@ -7,14 +7,14 @@ package db
 
 import (
 	"context"
-	"time"
+	"strings"
 )
 
 const createPage = `-- name: CreatePage :exec
 INSERT INTO pages (id, title, content, content_type, size_bytes, created_at, created_by,
                    owner_subject, session_source, session_id, session_title)
-VALUES ($1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+        ?8, ?9, ?10, ?11)
 `
 
 type CreatePageParams struct {
@@ -23,7 +23,7 @@ type CreatePageParams struct {
 	Content       []byte
 	ContentType   string
 	SizeBytes     int64
-	CreatedAt     time.Time
+	CreatedAt     int64
 	CreatedBy     string
 	OwnerSubject  string
 	SessionSource string
@@ -32,7 +32,7 @@ type CreatePageParams struct {
 }
 
 func (q *Queries) CreatePage(ctx context.Context, arg CreatePageParams) error {
-	_, err := q.db.Exec(ctx, createPage,
+	_, err := q.db.ExecContext(ctx, createPage,
 		arg.ID,
 		arg.Title,
 		arg.Content,
@@ -50,9 +50,9 @@ func (q *Queries) CreatePage(ctx context.Context, arg CreatePageParams) error {
 
 const deletePageForOwner = `-- name: DeletePageForOwner :execrows
 DELETE FROM pages
-WHERE id = $1
-  AND (owner_subject = $2
-       OR (owner_subject = '' AND created_by = ANY($3::text[])))
+WHERE id = ?1
+  AND (owner_subject = ?2
+       OR (owner_subject = '' AND created_by IN (/*SLICE:legacy_labels*/?)))
 `
 
 type DeletePageForOwnerParams struct {
@@ -62,22 +62,34 @@ type DeletePageForOwnerParams struct {
 }
 
 func (q *Queries) DeletePageForOwner(ctx context.Context, arg DeletePageForOwnerParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deletePageForOwner, arg.ID, arg.Subject, arg.LegacyLabels)
+	query := deletePageForOwner
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.ID)
+	queryParams = append(queryParams, arg.Subject)
+	if len(arg.LegacyLabels) > 0 {
+		for _, v := range arg.LegacyLabels {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:legacy_labels*/?", strings.Repeat(",?", len(arg.LegacyLabels))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:legacy_labels*/?", "NULL", 1)
+	}
+	result, err := q.db.ExecContext(ctx, query, queryParams...)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const getPage = `-- name: GetPage :one
 SELECT id, title, content, content_type, size_bytes, created_at, created_by,
        owner_subject, session_source, session_id, session_title
 FROM pages
-WHERE id = $1
+WHERE id = ?1
 `
 
 func (q *Queries) GetPage(ctx context.Context, id string) (Page, error) {
-	row := q.db.QueryRow(ctx, getPage, id)
+	row := q.db.QueryRowContext(ctx, getPage, id)
 	var i Page
 	err := row.Scan(
 		&i.ID,
@@ -99,9 +111,9 @@ const getPageForOwner = `-- name: GetPageForOwner :one
 SELECT id, title, content, content_type, size_bytes, created_at, created_by,
        owner_subject, session_source, session_id, session_title
 FROM pages
-WHERE id = $1
-  AND (owner_subject = $2
-       OR (owner_subject = '' AND created_by = ANY($3::text[])))
+WHERE id = ?1
+  AND (owner_subject = ?2
+       OR (owner_subject = '' AND created_by IN (/*SLICE:legacy_labels*/?)))
 `
 
 type GetPageForOwnerParams struct {
@@ -111,7 +123,19 @@ type GetPageForOwnerParams struct {
 }
 
 func (q *Queries) GetPageForOwner(ctx context.Context, arg GetPageForOwnerParams) (Page, error) {
-	row := q.db.QueryRow(ctx, getPageForOwner, arg.ID, arg.Subject, arg.LegacyLabels)
+	query := getPageForOwner
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.ID)
+	queryParams = append(queryParams, arg.Subject)
+	if len(arg.LegacyLabels) > 0 {
+		for _, v := range arg.LegacyLabels {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:legacy_labels*/?", strings.Repeat(",?", len(arg.LegacyLabels))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:legacy_labels*/?", "NULL", 1)
+	}
+	row := q.db.QueryRowContext(ctx, query, queryParams...)
 	var i Page
 	err := row.Scan(
 		&i.ID,
@@ -133,19 +157,19 @@ const listPagesByOwner = `-- name: ListPagesByOwner :many
 SELECT id, title, content_type, size_bytes, created_at, created_by,
        owner_subject, session_source, session_id, session_title
 FROM pages
-WHERE (owner_subject = $1
-       OR (owner_subject = '' AND created_by = ANY($2::text[])))
-  AND ($3::boolean = false
-       OR (session_source = $4::text AND session_id = $5::text))
+WHERE (CAST(?1 AS BOOLEAN) = 0
+       OR (session_source = ?2 AND session_id = ?3))
+  AND (owner_subject = ?4
+       OR (owner_subject = '' AND created_by IN (/*SLICE:legacy_labels*/?)))
 ORDER BY created_at DESC, id
 `
 
 type ListPagesByOwnerParams struct {
-	Subject         string
-	LegacyLabels    []string
 	FilterBySession bool
 	SessionSource   string
 	SessionID       string
+	Subject         string
+	LegacyLabels    []string
 }
 
 type ListPagesByOwnerRow struct {
@@ -153,7 +177,7 @@ type ListPagesByOwnerRow struct {
 	Title         string
 	ContentType   string
 	SizeBytes     int64
-	CreatedAt     time.Time
+	CreatedAt     int64
 	CreatedBy     string
 	OwnerSubject  string
 	SessionSource string
@@ -161,14 +185,27 @@ type ListPagesByOwnerRow struct {
 	SessionTitle  string
 }
 
+// The owner predicate (with its sqlc.slice) must stay the LAST parameterised
+// clause: for SQLite sqlc numbers named params (?1, ?2, ...) but emits the
+// expanded slice as anonymous `?`, which SQLite numbers after the highest
+// explicit index so far. A numbered parameter after the slice would collide
+// with the expanded slice values.
 func (q *Queries) ListPagesByOwner(ctx context.Context, arg ListPagesByOwnerParams) ([]ListPagesByOwnerRow, error) {
-	rows, err := q.db.Query(ctx, listPagesByOwner,
-		arg.Subject,
-		arg.LegacyLabels,
-		arg.FilterBySession,
-		arg.SessionSource,
-		arg.SessionID,
-	)
+	query := listPagesByOwner
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.FilterBySession)
+	queryParams = append(queryParams, arg.SessionSource)
+	queryParams = append(queryParams, arg.SessionID)
+	queryParams = append(queryParams, arg.Subject)
+	if len(arg.LegacyLabels) > 0 {
+		for _, v := range arg.LegacyLabels {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:legacy_labels*/?", strings.Repeat(",?", len(arg.LegacyLabels))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:legacy_labels*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +229,9 @@ func (q *Queries) ListPagesByOwner(ctx context.Context, arg ListPagesByOwnerPara
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -200,21 +240,33 @@ func (q *Queries) ListPagesByOwner(ctx context.Context, arg ListPagesByOwnerPara
 
 const prunePagesForOwner = `-- name: PrunePagesForOwner :execrows
 DELETE FROM pages
-WHERE created_at < $1
-  AND (owner_subject = $2
-       OR (owner_subject = '' AND created_by = ANY($3::text[])))
+WHERE created_at < ?1
+  AND (owner_subject = ?2
+       OR (owner_subject = '' AND created_by IN (/*SLICE:legacy_labels*/?)))
 `
 
 type PrunePagesForOwnerParams struct {
-	Cutoff       time.Time
+	Cutoff       int64
 	Subject      string
 	LegacyLabels []string
 }
 
 func (q *Queries) PrunePagesForOwner(ctx context.Context, arg PrunePagesForOwnerParams) (int64, error) {
-	result, err := q.db.Exec(ctx, prunePagesForOwner, arg.Cutoff, arg.Subject, arg.LegacyLabels)
+	query := prunePagesForOwner
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.Cutoff)
+	queryParams = append(queryParams, arg.Subject)
+	if len(arg.LegacyLabels) > 0 {
+		for _, v := range arg.LegacyLabels {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:legacy_labels*/?", strings.Repeat(",?", len(arg.LegacyLabels))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:legacy_labels*/?", "NULL", 1)
+	}
+	result, err := q.db.ExecContext(ctx, query, queryParams...)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
