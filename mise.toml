@@ -1,0 +1,75 @@
+[tools]
+go = "1.26.4"            # keep equal to the `go` line in go.mod
+node = "24"              # Dockerfile uses node:24-alpine
+pnpm = "10.33.0"         # keep equal to web/app/package.json packageManager
+"aqua:bufbuild/buf" = "1.76.0"
+"aqua:golangci/golangci-lint" = "2.12.2"  # keep equal to _verify.yml
+shellcheck = "0.12.0"
+actionlint = "1.7.12"
+
+[tasks.gen]
+description = "Lint protos, format them and regenerate Go + TypeScript code"
+run = ["buf lint", "buf format -w", "buf generate"]
+
+[tasks."web:install"]
+description = "Install frontend dependencies (frozen lockfile)"
+run = "pnpm --dir web/app install --frozen-lockfile"
+
+[tasks."web:build"]
+description = "Build the SPA into web/app/dist (embedded by the server)"
+depends = ["web:install"]
+run = "pnpm --dir web/app build"
+
+[tasks.build]
+description = "Build the dashboard, then all Go packages"
+depends = ["web:build"]
+run = "go build ./..."
+
+[tasks.test]
+description = "Run Go tests with the race detector, leaving two cores free (extra args pass through)"
+run = '''
+n=$(getconf _NPROCESSORS_ONLN)
+p=$(( n > 3 ? n - 2 : 1 ))
+go test -race -p "$p" ./...
+'''
+
+[tasks."lint:go"]
+description = "gofmt check, go mod tidy check, golangci-lint"
+run = '''
+out=$(gofmt -l . | grep -v '^gen/' || true)
+[ -z "$out" ] || { echo "gofmt needed:"; echo "$out"; exit 1; }
+go mod tidy -diff
+golangci-lint run ./...
+'''
+
+[tasks."lint:web"]
+description = "Frontend lint and typecheck"
+depends = ["web:install"]
+run = ["pnpm --dir web/app lint", "pnpm --dir web/app typecheck"]
+
+[tasks."lint:proto"]
+description = "buf lint and format check"
+run = ["buf lint", "buf format --diff --exit-code"]
+
+[tasks."lint:sh"]
+description = "shellcheck on tracked shell scripts, actionlint on workflows"
+run = '''
+git ls-files -z '*.sh' | xargs -0 -r shellcheck
+actionlint
+'''
+
+[tasks.lint]
+description = "Run all lint:* tasks"
+depends = ["lint:*"]
+
+[tasks.fmt]
+description = "Format Go, go.mod and protos"
+run = ["gofmt -w .", "go mod tidy", "buf format -w"]
+
+[tasks."check:gen"]
+description = "Regenerate code and fail if gen/ or web/app/src/gen differ"
+run = '''
+buf generate
+git diff --exit-code -- gen/ web/app/src/gen/ \
+  || { echo "gen/ is stale or hand-edited; run 'mise run gen'"; exit 1; }
+'''

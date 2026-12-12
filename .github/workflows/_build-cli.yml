@@ -66,9 +66,10 @@ jobs:
           GOOS: ${{ matrix.goos }}
         run: |
           set -eu
-          if ! go version -m dist/page-report | grep -q 'CGO_ENABLED=0'; then
+          info="$(go version -m dist/page-report)"
+          if ! grep -q 'CGO_ENABLED=0' <<<"$info"; then
             echo "::error::dist/page-report was not built with CGO_ENABLED=0"
-            go version -m dist/page-report
+            echo "$info"
             exit 1
           fi
           if [ "$GOOS" = linux ]; then
