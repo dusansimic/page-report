@@ -4,6 +4,7 @@ import { Layout } from "@/components/Layout";
 import { Landing } from "@/routes/Landing";
 import { Dashboard } from "@/routes/Dashboard";
 import { Tokens } from "@/routes/Tokens";
+import { Sessions } from "@/routes/Sessions";
 import { NotFound } from "@/routes/NotFound";
 import { RequireSession } from "@/components/RequireSession";
 
@@ -15,6 +16,7 @@ export function App() {
         <Route element={<RequireSession />}>
           <Route path="dashboard" element={<Dashboard />} />
           <Route path="tokens" element={<Tokens />} />
+          <Route path="sessions" element={<Sessions />} />
         </Route>
         {/* The server 404s unknown API paths; anything else lands here. */}
         <Route path="index.html" element={<Navigate to="/" replace />} />

@@ -112,6 +112,7 @@ oidc: {issuer: https://idp.example.org, client_id: c, client_secret: s}
 func TestEnvOverridesFile(t *testing.T) {
 	t.Setenv("PR_OIDC_CLIENT_ID", "env-cid")
 	t.Setenv("PR_ALLOWLIST", "a@example.org, b@example.org")
+	t.Setenv("PR_ADMINS", "a@example.org, root")
 	cfg, err := Load(writeConfig(t, validYAML))
 	if err != nil {
 		t.Fatal(err)
@@ -121,6 +122,9 @@ func TestEnvOverridesFile(t *testing.T) {
 	}
 	if len(cfg.Allowlist) != 2 || cfg.Allowlist[1] != "b@example.org" {
 		t.Errorf("comma-separated env allowlist parsed wrong: %v", cfg.Allowlist)
+	}
+	if len(cfg.Admins) != 2 || cfg.Admins[1] != "root" {
+		t.Errorf("comma-separated env admins parsed wrong: %v", cfg.Admins)
 	}
 }
 

@@ -30,6 +30,16 @@ service DashboardService {
   // session.
   rpc RotateToken(RotateTokenRequest) returns (RotateTokenResponse) {}
   rpc DeleteToken(DeleteTokenRequest) returns (DeleteTokenResponse) {}
+
+  // ListSessions lists active (not revoked, not expired) web sessions. Callers
+  // see their own; admins may ask for every user's with all = true.
+  rpc ListSessions(DashboardServiceListSessionsRequest) returns (DashboardServiceListSessionsResponse) {}
+  // RevokeSession ends one web session. Own sessions, or any for admins;
+  // someone else's id reads as NotFound for non-admins.
+  rpc RevokeSession(DashboardServiceRevokeSessionRequest) returns (DashboardServiceRevokeSessionResponse) {}
+  // RevokeAllSessions ends every session of a subject. Anyone may do this for
+  // their own subject ("log out everywhere"); other subjects are admin-only.
+  rpc RevokeAllSessions(DashboardServiceRevokeAllSessionsRequest) returns (DashboardServiceRevokeAllSessionsResponse) {}
 }
 
 message GetSessionRequest {}
@@ -48,6 +58,8 @@ message GetSessionResponse {
   bool auth_is_fresh = 8;
   // Default expiry, in seconds, preselected for new tokens. 0 means "never".
   int64 token_default_ttl_seconds = 9;
+  // Whether the identity is an admin: allowlisted and listed in `admins`.
+  bool is_admin = 10;
 }
 
 message DashboardServiceListPagesRequest {}
@@ -109,3 +121,44 @@ message DeleteTokenRequest {
 }
 
 message DeleteTokenResponse {}
+
+// WebSessionMeta describes one browser login. The cookie secret is never part
+// of it. Timestamps are Unix seconds UTC.
+message WebSessionMeta {
+  string id = 1;
+  string subject = 2;
+  string email = 3;
+  string login = 4;
+  int64 created_at = 5;
+  int64 auth_time = 6;
+  int64 last_seen_at = 7;
+  int64 expires_at = 8;
+  // Untrusted client-supplied text; render as text only.
+  string user_agent = 9;
+  // True for the session that made this request.
+  bool current = 10;
+}
+
+message DashboardServiceListSessionsRequest {
+  // Admin only: list every user's sessions. Ignored for non-admins, who
+  // always get their own.
+  bool all = 1;
+}
+
+message DashboardServiceListSessionsResponse {
+  repeated WebSessionMeta sessions = 1;
+}
+
+message DashboardServiceRevokeSessionRequest {
+  string id = 1;
+}
+
+message DashboardServiceRevokeSessionResponse {}
+
+message DashboardServiceRevokeAllSessionsRequest {
+  string subject = 1;
+}
+
+message DashboardServiceRevokeAllSessionsResponse {
+  int64 revoked = 1;
+}

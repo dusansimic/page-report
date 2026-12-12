@@ -371,3 +371,146 @@ func TestSessionFilterAndedWithOwner(t *testing.T) {
 		t.Fatalf("source-only filter: %v, %+v", err, got)
 	}
 }
+
+func newWebSession(id, subject string, created time.Time, ttl time.Duration) store.WebSession {
+	return store.WebSession{
+		ID: id, SecretHash: "hash-" + id, Subject: subject, Email: subject + "@example.org",
+		Login: subject, CreatedAt: created, AuthTime: created, LastSeenAt: created,
+		ExpiresAt: created.Add(ttl), UserAgent: "test-agent",
+	}
+}
+
+func TestWebSessionLifecycle(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	w := newWebSession("s1", "alice", now, time.Hour)
+	if err := s.CreateSession(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateSession(ctx, w); !store.IsDuplicateID(err) {
+		t.Fatalf("duplicate session: got %v", err)
+	}
+	got, err := s.GetSession(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SecretHash != w.SecretHash || got.Subject != "alice" || got.UserAgent != "test-agent" ||
+		!got.AuthTime.Equal(now) || !got.ExpiresAt.Equal(w.ExpiresAt) || got.RevokedAt != nil {
+		t.Fatalf("get mismatch: %+v", got)
+	}
+	if _, err := s.GetSession(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing session: got %v", err)
+	}
+
+	later := now.Add(5 * time.Minute)
+	if err := s.TouchSession(ctx, "s1", later); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetSession(ctx, "s1")
+	if !got.LastSeenAt.Equal(later) || !got.AuthTime.Equal(now) {
+		t.Fatalf("touch must move last_seen only: %+v", got)
+	}
+}
+
+func TestWebSessionListScoping(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	for _, w := range []store.WebSession{
+		newWebSession("a-old", "alice", now.Add(-2*time.Minute), time.Hour),
+		newWebSession("a-new", "alice", now.Add(-time.Minute), time.Hour),
+		newWebSession("a-expired", "alice", now.Add(-3*time.Hour), time.Hour),
+		newWebSession("a-revoked", "alice", now.Add(-time.Minute), time.Hour),
+		newWebSession("b-1", "bob", now.Add(-time.Minute), time.Hour),
+	} {
+		if err := s.CreateSession(ctx, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RevokeSession(ctx, "a-revoked"); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := s.ListSessions(ctx, "alice", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].ID != "a-new" || list[1].ID != "a-old" {
+		t.Fatalf("alice list (active, newest first): %+v", list)
+	}
+	all, err := s.ListAllSessions(ctx, now)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("all: %v, %d entries", err, len(all))
+	}
+}
+
+func TestWebSessionRevoke(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, w := range []store.WebSession{
+		newWebSession("a1", "alice", now, time.Hour),
+		newWebSession("a2", "alice", now, time.Hour),
+		newWebSession("b1", "bob", now, time.Hour),
+	} {
+		if err := s.CreateSession(ctx, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Scoped revoke: another subject's id reads as absent.
+	if err := s.RevokeSessionForSubject(ctx, "b1", "alice"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cross-subject revoke: got %v, want ErrNotFound", err)
+	}
+	if got, _ := s.GetSession(ctx, "b1"); got.RevokedAt != nil {
+		t.Fatal("bob's session must be untouched")
+	}
+	if err := s.RevokeSessionForSubject(ctx, "a1", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetSession(ctx, "a1"); got.RevokedAt == nil {
+		t.Fatal("a1 not revoked")
+	}
+	if err := s.RevokeSessionForSubject(ctx, "a1", "alice"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("double revoke: got %v", err)
+	}
+
+	// Unscoped revoke.
+	if err := s.RevokeSession(ctx, "b1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeSession(ctx, "missing"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing revoke: got %v", err)
+	}
+
+	// Revoke all for subject counts only live rows.
+	n, err := s.RevokeSessionsForSubject(ctx, "alice")
+	if err != nil || n != 1 {
+		t.Fatalf("revoke all: %v, n=%d (want 1: a2 only)", err, n)
+	}
+}
+
+func TestDeleteExpiredSessions(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := s.CreateSession(ctx, newWebSession("old", "alice", now.Add(-10*24*time.Hour), time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateSession(ctx, newWebSession("live", "alice", now, time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.DeleteExpiredSessions(ctx, now.Add(-7*24*time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("delete expired: %v, n=%d", err, n)
+	}
+	if _, err := s.GetSession(ctx, "old"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("old session still present: %v", err)
+	}
+	if _, err := s.GetSession(ctx, "live"); err != nil {
+		t.Fatal(err)
+	}
+}

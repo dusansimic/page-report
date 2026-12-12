@@ -66,6 +66,24 @@ func (t Token) Revoked(now time.Time) bool {
 	return t.ExpiresAt != nil && !now.Before(*t.ExpiresAt)
 }
 
+// WebSession is a server-side browser login. Only the hash of the cookie's
+// secret half is stored; the session id is public and shown in the UI.
+type WebSession struct {
+	ID         string
+	SecretHash string
+	Subject    string
+	Email      string
+	Login      string
+	CreatedAt  time.Time
+	// AuthTime is when the user completed the OAuth flow. It never moves.
+	AuthTime   time.Time
+	LastSeenAt time.Time
+	ExpiresAt  time.Time
+	UserAgent  string
+	// RevokedAt is nil while the session has not been revoked.
+	RevokedAt *time.Time
+}
+
 // Owner identifies the principal a page belongs to. Subject is authoritative.
 // Email and Login exist only to match legacy rows, which predate the
 // owner_subject column and carry nothing but a CreatedBy label; there is no
@@ -106,6 +124,29 @@ type Store interface {
 	DeleteToken(ctx context.Context, id, subject string) error
 	// TouchToken records that the token was used at the given time.
 	TouchToken(ctx context.Context, id string, at time.Time) error
+
+	CreateSession(ctx context.Context, s WebSession) error
+	// GetSession returns the row by id. It does not check revocation or
+	// expiry; the session manager does.
+	GetSession(ctx context.Context, id string) (WebSession, error)
+	// TouchSession records activity at the given time.
+	TouchSession(ctx context.Context, id string, at time.Time) error
+	// ListSessions returns the subject's sessions that are neither revoked nor
+	// expired as of now, newest first.
+	ListSessions(ctx context.Context, subject string, now time.Time) ([]WebSession, error)
+	// ListAllSessions is ListSessions across every subject (admin view).
+	ListAllSessions(ctx context.Context, now time.Time) ([]WebSession, error)
+	// RevokeSession revokes any session by id, whoever owns it. Only for
+	// admins and for logout. ErrNotFound if absent or already revoked.
+	RevokeSession(ctx context.Context, id string) error
+	// RevokeSessionForSubject revokes the session only if subject owns it;
+	// otherwise ErrNotFound, so existence is not leaked.
+	RevokeSessionForSubject(ctx context.Context, id, subject string) error
+	// RevokeSessionsForSubject revokes all of the subject's live sessions and
+	// reports how many.
+	RevokeSessionsForSubject(ctx context.Context, subject string) (int64, error)
+	// DeleteExpiredSessions deletes rows whose expiry is before the cutoff.
+	DeleteExpiredSessions(ctx context.Context, before time.Time) (int64, error)
 
 	// Ping verifies database connectivity (used by health checks).
 	Ping(ctx context.Context) error

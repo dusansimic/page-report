@@ -39,61 +39,252 @@ func testConfig() *config.Config {
 	return &config.Config{
 		SessionSecret: "0123456789abcdef0123456789abcdef",
 		SessionTTL:    time.Hour,
+		Allowlist:     []string{"me@example.org"},
 		Dev:           true,
 	}
 }
 
-func TestSessionRoundTrip(t *testing.T) {
-	m := NewSessionManager(testConfig())
-	id := Identity{Subject: "sub-1", Email: "me@example.org", Login: "me"}
+// fakeSessionStore is an in-memory SessionStore.
+type fakeSessionStore struct {
+	rows    map[string]SessionRecord
+	touched int
+}
 
+func newFakeSessionStore() *fakeSessionStore {
+	return &fakeSessionStore{rows: map[string]SessionRecord{}}
+}
+
+func (f *fakeSessionStore) CreateSession(_ context.Context, r SessionRecord) error {
+	f.rows[r.ID] = r
+	return nil
+}
+
+func (f *fakeSessionStore) GetSession(_ context.Context, id string) (SessionRecord, error) {
+	r, ok := f.rows[id]
+	if !ok {
+		return SessionRecord{}, errors.New("not found")
+	}
+	return r, nil
+}
+
+func (f *fakeSessionStore) TouchSession(_ context.Context, id string, at time.Time) error {
+	r := f.rows[id]
+	r.LastSeenAt = at
+	f.rows[id] = r
+	f.touched++
+	return nil
+}
+
+func (f *fakeSessionStore) RevokeSession(_ context.Context, id string) error {
+	r, ok := f.rows[id]
+	if !ok || r.RevokedAt != nil {
+		return errors.New("not found")
+	}
+	now := time.Now()
+	r.RevokedAt = &now
+	f.rows[id] = r
+	return nil
+}
+
+var meID = Identity{Subject: "sub-1", Email: "me@example.org", Login: "me"}
+
+// login saves a session and returns the request carrying its cookie plus the
+// cookie itself.
+func login(t *testing.T, m *SessionManager) (*http.Request, *http.Cookie) {
+	t.Helper()
 	rec := httptest.NewRecorder()
-	if err := m.Save(rec, httptest.NewRequest("GET", "/", nil), id); err != nil {
+	if err := m.Save(rec, httptest.NewRequest("GET", "/", nil), meID); err != nil {
 		t.Fatal(err)
 	}
 	cookies := rec.Result().Cookies()
-	if len(cookies) == 0 {
-		t.Fatal("no cookie set")
+	if len(cookies) != 1 || cookies[0].Name != SessionName {
+		t.Fatalf("want exactly the %s cookie, got %v", SessionName, cookies)
 	}
-	if cookies[0].Domain != "" {
-		t.Errorf("cookie must be host-only, got Domain=%q", cookies[0].Domain)
+	r := httptest.NewRequest("GET", "/p/abc", nil)
+	r.AddCookie(cookies[0])
+	return r, cookies[0]
+}
+
+func TestSessionRoundTrip(t *testing.T) {
+	st := newFakeSessionStore()
+	m := NewSessionManager(testConfig(), st)
+
+	r, c := login(t, m)
+	if c.Domain != "" || !c.HttpOnly || c.Path != "/" || c.SameSite != http.SameSiteLaxMode ||
+		c.MaxAge != 3600 {
+		t.Errorf("cookie attributes: %+v", c)
 	}
-	if !cookies[0].HttpOnly {
-		t.Error("cookie must be HttpOnly")
+	if c.Secure {
+		t.Error("dev mode cookie must not be Secure")
+	}
+	if len(st.rows) != 1 {
+		t.Fatalf("want one session row, got %d", len(st.rows))
+	}
+	sid, secret, ok := parseCookie(c.Value)
+	if !ok || st.rows[sid].SecretHash != HashSecret(secret) || strings.Contains(st.rows[sid].SecretHash, secret) {
+		t.Fatalf("row must hold only the secret's hash: %+v", st.rows[sid])
 	}
 
-	r := httptest.NewRequest("GET", "/p/abc", nil)
-	for _, c := range cookies {
-		r.AddCookie(c)
+	got, ok := m.Get(r)
+	if !ok || got.Identity != meID || got.ID != sid {
+		t.Fatalf("Get() = %+v, %v", got, ok)
 	}
-	got, ok := m.Identity(r)
-	if !ok || got != id {
-		t.Fatalf("Identity() = %+v, %v; want %+v, true", got, ok, id)
+	if got.AuthTime.IsZero() {
+		t.Error("AuthTime must come from the row")
+	}
+}
+
+func TestSessionSecureOutsideDev(t *testing.T) {
+	cfg := testConfig()
+	cfg.Dev = false
+	_, c := login(t, NewSessionManager(cfg, newFakeSessionStore()))
+	if !c.Secure {
+		t.Error("cookie must be Secure outside dev mode")
 	}
 }
 
 func TestSessionExpired(t *testing.T) {
 	cfg := testConfig()
 	cfg.SessionTTL = -time.Minute // already expired at save time
-	m := NewSessionManager(cfg)
-
-	rec := httptest.NewRecorder()
-	if err := m.Save(rec, httptest.NewRequest("GET", "/", nil), Identity{Subject: "s"}); err != nil {
-		t.Fatal(err)
-	}
-	r := httptest.NewRequest("GET", "/", nil)
-	for _, c := range rec.Result().Cookies() {
-		r.AddCookie(c)
-	}
+	m := NewSessionManager(cfg, newFakeSessionStore())
+	r, _ := login(t, m)
 	if _, ok := m.Identity(r); ok {
 		t.Fatal("expired session must not authenticate")
 	}
 }
 
-func TestSessionMissing(t *testing.T) {
-	m := NewSessionManager(testConfig())
-	if _, ok := m.Identity(httptest.NewRequest("GET", "/", nil)); ok {
-		t.Fatal("request without cookie must not authenticate")
+func TestSessionRevoked(t *testing.T) {
+	st := newFakeSessionStore()
+	m := NewSessionManager(testConfig(), st)
+	r, c := login(t, m)
+	sid, _, _ := parseCookie(c.Value)
+	if err := st.RevokeSession(context.Background(), sid); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.Identity(r); ok {
+		t.Fatal("revoked session must not authenticate")
+	}
+}
+
+func TestSessionWrongSecretAndMalformed(t *testing.T) {
+	st := newFakeSessionStore()
+	m := NewSessionManager(testConfig(), st)
+	_, c := login(t, m)
+	sid, _, _ := parseCookie(c.Value)
+
+	for name, v := range map[string]string{
+		"wrong secret": sid + ".AAAA",
+		"no dot":       sid,
+		"empty secret": sid + ".",
+		"unknown id":   "nope.AAAA",
+		"empty":        "",
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.AddCookie(&http.Cookie{Name: SessionName, Value: v})
+		if _, ok := m.Identity(r); ok {
+			t.Errorf("%s: authenticated", name)
+		}
+	}
+}
+
+func TestSessionLeftAllowlist(t *testing.T) {
+	cfg := testConfig()
+	st := newFakeSessionStore()
+	r, _ := login(t, NewSessionManager(cfg, st))
+
+	cfg.Allowlist = []string{"someone-else@example.org"}
+	if _, ok := NewSessionManager(cfg, st).Identity(r); ok {
+		t.Fatal("an identity removed from the allowlist must lose its session")
+	}
+}
+
+func TestSessionTouchThrottled(t *testing.T) {
+	st := newFakeSessionStore()
+	m := NewSessionManager(testConfig(), st)
+	r, c := login(t, m)
+	sid, _, _ := parseCookie(c.Value)
+
+	if _, ok := m.Get(r); !ok || st.touched != 0 {
+		t.Fatalf("fresh session must not be touched (touched=%d)", st.touched)
+	}
+	row := st.rows[sid]
+	row.LastSeenAt = time.Now().Add(-2 * time.Minute)
+	st.rows[sid] = row
+	m.Get(r)
+	m.Get(r)
+	if st.touched != 1 {
+		t.Fatalf("want one touch for a stale last_seen, got %d", st.touched)
+	}
+}
+
+func TestSessionClearRevokes(t *testing.T) {
+	st := newFakeSessionStore()
+	m := NewSessionManager(testConfig(), st)
+	r, c := login(t, m)
+	sid, _, _ := parseCookie(c.Value)
+
+	rec := httptest.NewRecorder()
+	m.Clear(rec, r)
+	if st.rows[sid].RevokedAt == nil {
+		t.Fatal("logout must revoke the row")
+	}
+	cleared := rec.Result().Cookies()
+	if len(cleared) != 1 || cleared[0].MaxAge >= 0 {
+		t.Fatalf("logout must expire the cookie: %v", cleared)
+	}
+
+	// A bare id (no secret) must not revoke anything.
+	r2, _ := login(t, m)
+	_ = r2
+	bare := httptest.NewRequest("POST", "/auth/logout", nil)
+	bare.AddCookie(&http.Cookie{Name: SessionName, Value: sid2(st, sid) + ".forged"})
+	m.Clear(httptest.NewRecorder(), bare)
+	for id, row := range st.rows {
+		if id != sid && row.RevokedAt != nil {
+			t.Fatal("forged logout revoked someone's session")
+		}
+	}
+}
+
+// sid2 returns the id of any session other than skip.
+func sid2(st *fakeSessionStore, skip string) string {
+	for id := range st.rows {
+		if id != skip {
+			return id
+		}
+	}
+	return ""
+}
+
+func TestSessionRelogRevokesPrevious(t *testing.T) {
+	st := newFakeSessionStore()
+	m := NewSessionManager(testConfig(), st)
+	r, c := login(t, m)
+	old, _, _ := parseCookie(c.Value)
+
+	if err := m.Save(httptest.NewRecorder(), r, meID); err != nil {
+		t.Fatal(err)
+	}
+	if st.rows[old].RevokedAt == nil {
+		t.Error("logging in again must revoke the session the browser held")
+	}
+}
+
+func TestOAuthStoreUsesOwnCookieName(t *testing.T) {
+	store := NewOAuthStore(testConfig())
+	r := httptest.NewRequest("GET", "/auth/login", nil)
+	sess, err := store.New(r, "_gothic_session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.Values["k"] = "v"
+	rec := httptest.NewRecorder()
+	if err := sess.Save(r, rec); err != nil {
+		t.Fatal(err)
+	}
+	cs := rec.Result().Cookies()
+	if len(cs) != 1 || cs[0].Name != OAuthCookieName || cs[0].MaxAge != 600 || !cs[0].HttpOnly {
+		t.Fatalf("oauth cookie: %+v", cs)
 	}
 }
 
@@ -115,7 +306,7 @@ func TestSanitizeNext(t *testing.T) {
 }
 
 func TestLogoutRedirect(t *testing.T) {
-	h := Handlers(NewSessionManager(testConfig()), NewAllowlist([]string{"me@example.org"}))
+	h := Handlers(NewSessionManager(testConfig(), newFakeSessionStore()), NewAllowlist([]string{"me@example.org"}))
 
 	post := func(body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/auth/logout", strings.NewReader(body))

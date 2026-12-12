@@ -47,8 +47,12 @@ type Config struct {
 	MaxUploadBytes int64         `mapstructure:"max_upload_bytes"`
 	Provider       ProviderType  `mapstructure:"provider"`
 	Allowlist      []string      `mapstructure:"allowlist"`
-	GitHub         GitHubConfig  `mapstructure:"github"`
-	OIDC           OIDCConfig    `mapstructure:"oidc"`
+	// Admins are identities (same email-then-login matching as Allowlist) that
+	// may list and revoke other users' web sessions. An admin must also be on
+	// the allowlist.
+	Admins []string     `mapstructure:"admins"`
+	GitHub GitHubConfig `mapstructure:"github"`
+	OIDC   OIDCConfig   `mapstructure:"oidc"`
 
 	// TokenDefaultTTL is the expiry preselected in the dashboard for new CLI
 	// tokens. Zero means the default offered is "never expires".
@@ -76,6 +80,7 @@ var keys = []string{
 	"max_upload_bytes",
 	"provider",
 	"allowlist",
+	"admins",
 	"token_default_ttl",
 	"token_mint_reauth_window",
 	"dev",
@@ -137,20 +142,25 @@ func Load(path string) (*Config, error) {
 	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 
-	// An env-provided allowlist arrives as one comma-separated string, which
-	// viper may additionally split on spaces; renormalize either shape.
-	var allowlist []string
-	for _, p := range strings.Split(strings.Join(cfg.Allowlist, ","), ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			allowlist = append(allowlist, p)
-		}
-	}
-	cfg.Allowlist = allowlist
+	// An env-provided list arrives as one comma-separated string, which viper
+	// may additionally split on spaces; renormalize either shape.
+	cfg.Allowlist = splitList(cfg.Allowlist)
+	cfg.Admins = splitList(cfg.Admins)
 
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
+}
+
+func splitList(in []string) []string {
+	var out []string
+	for _, p := range strings.Split(strings.Join(in, ","), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func (c *Config) Validate() error {

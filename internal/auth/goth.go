@@ -14,9 +14,9 @@ import (
 )
 
 // SetupGoth registers exactly one goth provider based on cfg.Provider, points
-// gothic at the app's session store and pins the provider name so goth does
+// gothic at the pr_oauth state store and pins the provider name so goth does
 // not require a ?provider= URL parameter.
-func SetupGoth(cfg *config.Config, m *SessionManager) error {
+func SetupGoth(cfg *config.Config) error {
 	callbackURL := cfg.CallbackURL()
 
 	var p goth.Provider
@@ -37,7 +37,7 @@ func SetupGoth(cfg *config.Config, m *SessionManager) error {
 	}
 
 	goth.UseProviders(p)
-	gothic.Store = m.Store
+	gothic.Store = NewOAuthStore(cfg)
 	name := p.Name()
 	gothic.GetProviderName = func(*http.Request) (string, error) { return name, nil }
 	return nil

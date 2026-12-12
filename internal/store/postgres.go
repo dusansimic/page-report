@@ -251,6 +251,118 @@ func tokenFromRow(r db.ApiToken) Token {
 	}
 }
 
+// --- web sessions ---
+
+func (s *postgresStore) CreateSession(ctx context.Context, w WebSession) error {
+	err := s.q.CreateSession(ctx, db.CreateSessionParams{
+		ID: w.ID, SecretHash: w.SecretHash, Subject: w.Subject, Email: w.Email,
+		Login: w.Login, CreatedAt: w.CreatedAt, AuthTime: w.AuthTime,
+		LastSeenAt: w.LastSeenAt, ExpiresAt: w.ExpiresAt, UserAgent: w.UserAgent,
+	})
+	if err != nil {
+		return fmt.Errorf("create session %s: %w", w.ID, err)
+	}
+	return nil
+}
+
+func (s *postgresStore) GetSession(ctx context.Context, id string) (WebSession, error) {
+	row, err := s.q.GetSession(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return WebSession{}, ErrNotFound
+	}
+	if err != nil {
+		return WebSession{}, fmt.Errorf("get session: %w", err)
+	}
+	return sessionFromRow(row), nil
+}
+
+func (s *postgresStore) TouchSession(ctx context.Context, id string, at time.Time) error {
+	if err := s.q.TouchSession(ctx, db.TouchSessionParams{LastSeenAt: at, ID: id}); err != nil {
+		return fmt.Errorf("touch session %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *postgresStore) ListSessions(ctx context.Context, subject string, now time.Time) ([]WebSession, error) {
+	rows, err := s.q.ListActiveSessionsBySubject(ctx, db.ListActiveSessionsBySubjectParams{
+		Subject: subject, Now: now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	return sessionsFromRows(rows), nil
+}
+
+func (s *postgresStore) ListAllSessions(ctx context.Context, now time.Time) ([]WebSession, error) {
+	rows, err := s.q.ListActiveSessions(ctx, now)
+	if err != nil {
+		return nil, fmt.Errorf("list all sessions: %w", err)
+	}
+	return sessionsFromRows(rows), nil
+}
+
+func (s *postgresStore) RevokeSession(ctx context.Context, id string) error {
+	now := time.Now().UTC()
+	n, err := s.q.RevokeSession(ctx, db.RevokeSessionParams{RevokedAt: &now, ID: id})
+	if err != nil {
+		return fmt.Errorf("revoke session %s: %w", id, err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *postgresStore) RevokeSessionForSubject(ctx context.Context, id, subject string) error {
+	now := time.Now().UTC()
+	n, err := s.q.RevokeSessionForSubject(ctx, db.RevokeSessionForSubjectParams{
+		RevokedAt: &now, ID: id, Subject: subject,
+	})
+	if err != nil {
+		return fmt.Errorf("revoke session %s: %w", id, err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *postgresStore) RevokeSessionsForSubject(ctx context.Context, subject string) (int64, error) {
+	now := time.Now().UTC()
+	n, err := s.q.RevokeSessionsForSubject(ctx, db.RevokeSessionsForSubjectParams{
+		RevokedAt: &now, Subject: subject,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("revoke sessions: %w", err)
+	}
+	return n, nil
+}
+
+func (s *postgresStore) DeleteExpiredSessions(ctx context.Context, before time.Time) (int64, error) {
+	n, err := s.q.DeleteExpiredSessions(ctx, before)
+	if err != nil {
+		return 0, fmt.Errorf("delete expired sessions: %w", err)
+	}
+	return n, nil
+}
+
+func sessionFromRow(r db.WebSession) WebSession {
+	return WebSession{
+		ID: r.ID, SecretHash: r.SecretHash, Subject: r.Subject, Email: r.Email,
+		Login: r.Login, CreatedAt: r.CreatedAt.UTC(), AuthTime: r.AuthTime.UTC(),
+		LastSeenAt: r.LastSeenAt.UTC(), ExpiresAt: r.ExpiresAt.UTC(),
+		UserAgent: r.UserAgent, RevokedAt: utcPtr(r.RevokedAt),
+	}
+}
+
+func sessionsFromRows(rows []db.WebSession) []WebSession {
+	var out []WebSession
+	for _, r := range rows {
+		out = append(out, sessionFromRow(r))
+	}
+	return out
+}
+
 func utcPtr(t *time.Time) *time.Time {
 	if t == nil {
 		return nil

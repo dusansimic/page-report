@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file pagereport/v1/dashboard.proto.
  */
 export const file_pagereport_v1_dashboard: GenFile = /*@__PURE__*/
-  fileDesc("Ch1wYWdlcmVwb3J0L3YxL2Rhc2hib2FyZC5wcm90bxINcGFnZXJlcG9ydC52MSITChFHZXRTZXNzaW9uUmVxdWVzdCLPAQoSR2V0U2Vzc2lvblJlc3BvbnNlEhUKDWF1dGhlbnRpY2F0ZWQYASABKAgSDwoHYWxsb3dlZBgCIAEoCBINCgVlbWFpbBgDIAEoCRINCgVsb2dpbhgEIAEoCRISCgphdmF0YXJfdXJsGAUgASgJEhEKCWxvZ2luX3VybBgGIAEoCRISCgpsb2dvdXRfdXJsGAcgASgJEhUKDWF1dGhfaXNfZnJlc2gYCCABKAgSIQoZdG9rZW5fZGVmYXVsdF90dGxfc2Vjb25kcxgJIAEoAyIiCiBEYXNoYm9hcmRTZXJ2aWNlTGlzdFBhZ2VzUmVxdWVzdCJLCiFEYXNoYm9hcmRTZXJ2aWNlTGlzdFBhZ2VzUmVzcG9uc2USJgoFcGFnZXMYASADKAsyFy5wYWdlcmVwb3J0LnYxLlBhZ2VNZXRhIi8KIURhc2hib2FyZFNlcnZpY2VEZWxldGVQYWdlUmVxdWVzdBIKCgJpZBgBIAEoCSIkCiJEYXNoYm9hcmRTZXJ2aWNlRGVsZXRlUGFnZVJlc3BvbnNlIowBCglUb2tlbk1ldGESCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRIWCg5kaXNwbGF5X3ByZWZpeBgDIAEoCRISCgpjcmVhdGVkX2F0GAQgASgDEhQKDGxhc3RfdXNlZF9hdBgFIAEoAxISCgpleHBpcmVzX2F0GAYgASgDEg8KB3Jldm9rZWQYByABKAgiEwoRTGlzdFRva2Vuc1JlcXVlc3QiPgoSTGlzdFRva2Vuc1Jlc3BvbnNlEigKBnRva2VucxgBIAMoCzIYLnBhZ2VyZXBvcnQudjEuVG9rZW5NZXRhIj4KEkNyZWF0ZVRva2VuUmVxdWVzdBIMCgRuYW1lGAEgASgJEhoKEmV4cGlyZXNfaW5fc2Vjb25kcxgCIAEoAyJMChNDcmVhdGVUb2tlblJlc3BvbnNlEiYKBG1ldGEYASABKAsyGC5wYWdlcmVwb3J0LnYxLlRva2VuTWV0YRINCgV0b2tlbhgCIAEoCSIgChJSb3RhdGVUb2tlblJlcXVlc3QSCgoCaWQYASABKAkiTAoTUm90YXRlVG9rZW5SZXNwb25zZRImCgRtZXRhGAEgASgLMhgucGFnZXJlcG9ydC52MS5Ub2tlbk1ldGESDQoFdG9rZW4YAiABKAkiIAoSRGVsZXRlVG9rZW5SZXF1ZXN0EgoKAmlkGAEgASgJIhUKE0RlbGV0ZVRva2VuUmVzcG9uc2UyqwUKEERhc2hib2FyZFNlcnZpY2USUwoKR2V0U2Vzc2lvbhIgLnBhZ2VyZXBvcnQudjEuR2V0U2Vzc2lvblJlcXVlc3QaIS5wYWdlcmVwb3J0LnYxLkdldFNlc3Npb25SZXNwb25zZSIAEnAKCUxpc3RQYWdlcxIvLnBhZ2VyZXBvcnQudjEuRGFzaGJvYXJkU2VydmljZUxpc3RQYWdlc1JlcXVlc3QaMC5wYWdlcmVwb3J0LnYxLkRhc2hib2FyZFNlcnZpY2VMaXN0UGFnZXNSZXNwb25zZSIAEnMKCkRlbGV0ZVBhZ2USMC5wYWdlcmVwb3J0LnYxLkRhc2hib2FyZFNlcnZpY2VEZWxldGVQYWdlUmVxdWVzdBoxLnBhZ2VyZXBvcnQudjEuRGFzaGJvYXJkU2VydmljZURlbGV0ZVBhZ2VSZXNwb25zZSIAElMKCkxpc3RUb2tlbnMSIC5wYWdlcmVwb3J0LnYxLkxpc3RUb2tlbnNSZXF1ZXN0GiEucGFnZXJlcG9ydC52MS5MaXN0VG9rZW5zUmVzcG9uc2UiABJWCgtDcmVhdGVUb2tlbhIhLnBhZ2VyZXBvcnQudjEuQ3JlYXRlVG9rZW5SZXF1ZXN0GiIucGFnZXJlcG9ydC52MS5DcmVhdGVUb2tlblJlc3BvbnNlIgASVgoLUm90YXRlVG9rZW4SIS5wYWdlcmVwb3J0LnYxLlJvdGF0ZVRva2VuUmVxdWVzdBoiLnBhZ2VyZXBvcnQudjEuUm90YXRlVG9rZW5SZXNwb25zZSIAElYKC0RlbGV0ZVRva2VuEiEucGFnZXJlcG9ydC52MS5EZWxldGVUb2tlblJlcXVlc3QaIi5wYWdlcmVwb3J0LnYxLkRlbGV0ZVRva2VuUmVzcG9uc2UiAEI9WjtnaXRodWIuY29tL2R1c2FuL3BhZ2UtcmVwb3J0L2dlbi9wYWdlcmVwb3J0L3YxO3BhZ2VyZXBvcnR2MWIGcHJvdG8z", [file_pagereport_v1_pagereport]);
+  fileDesc("Ch1wYWdlcmVwb3J0L3YxL2Rhc2hib2FyZC5wcm90bxINcGFnZXJlcG9ydC52MSITChFHZXRTZXNzaW9uUmVxdWVzdCLhAQoSR2V0U2Vzc2lvblJlc3BvbnNlEhUKDWF1dGhlbnRpY2F0ZWQYASABKAgSDwoHYWxsb3dlZBgCIAEoCBINCgVlbWFpbBgDIAEoCRINCgVsb2dpbhgEIAEoCRISCgphdmF0YXJfdXJsGAUgASgJEhEKCWxvZ2luX3VybBgGIAEoCRISCgpsb2dvdXRfdXJsGAcgASgJEhUKDWF1dGhfaXNfZnJlc2gYCCABKAgSIQoZdG9rZW5fZGVmYXVsdF90dGxfc2Vjb25kcxgJIAEoAxIQCghpc19hZG1pbhgKIAEoCCIiCiBEYXNoYm9hcmRTZXJ2aWNlTGlzdFBhZ2VzUmVxdWVzdCJLCiFEYXNoYm9hcmRTZXJ2aWNlTGlzdFBhZ2VzUmVzcG9uc2USJgoFcGFnZXMYASADKAsyFy5wYWdlcmVwb3J0LnYxLlBhZ2VNZXRhIi8KIURhc2hib2FyZFNlcnZpY2VEZWxldGVQYWdlUmVxdWVzdBIKCgJpZBgBIAEoCSIkCiJEYXNoYm9hcmRTZXJ2aWNlRGVsZXRlUGFnZVJlc3BvbnNlIowBCglUb2tlbk1ldGESCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRIWCg5kaXNwbGF5X3ByZWZpeBgDIAEoCRISCgpjcmVhdGVkX2F0GAQgASgDEhQKDGxhc3RfdXNlZF9hdBgFIAEoAxISCgpleHBpcmVzX2F0GAYgASgDEg8KB3Jldm9rZWQYByABKAgiEwoRTGlzdFRva2Vuc1JlcXVlc3QiPgoSTGlzdFRva2Vuc1Jlc3BvbnNlEigKBnRva2VucxgBIAMoCzIYLnBhZ2VyZXBvcnQudjEuVG9rZW5NZXRhIj4KEkNyZWF0ZVRva2VuUmVxdWVzdBIMCgRuYW1lGAEgASgJEhoKEmV4cGlyZXNfaW5fc2Vjb25kcxgCIAEoAyJMChNDcmVhdGVUb2tlblJlc3BvbnNlEiYKBG1ldGEYASABKAsyGC5wYWdlcmVwb3J0LnYxLlRva2VuTWV0YRINCgV0b2tlbhgCIAEoCSIgChJSb3RhdGVUb2tlblJlcXVlc3QSCgoCaWQYASABKAkiTAoTUm90YXRlVG9rZW5SZXNwb25zZRImCgRtZXRhGAEgASgLMhgucGFnZXJlcG9ydC52MS5Ub2tlbk1ldGESDQoFdG9rZW4YAiABKAkiIAoSRGVsZXRlVG9rZW5SZXF1ZXN0EgoKAmlkGAEgASgJIhUKE0RlbGV0ZVRva2VuUmVzcG9uc2UiwQEKDldlYlNlc3Npb25NZXRhEgoKAmlkGAEgASgJEg8KB3N1YmplY3QYAiABKAkSDQoFZW1haWwYAyABKAkSDQoFbG9naW4YBCABKAkSEgoKY3JlYXRlZF9hdBgFIAEoAxIRCglhdXRoX3RpbWUYBiABKAMSFAoMbGFzdF9zZWVuX2F0GAcgASgDEhIKCmV4cGlyZXNfYXQYCCABKAMSEgoKdXNlcl9hZ2VudBgJIAEoCRIPCgdjdXJyZW50GAogASgIIjIKI0Rhc2hib2FyZFNlcnZpY2VMaXN0U2Vzc2lvbnNSZXF1ZXN0EgsKA2FsbBgBIAEoCCJXCiREYXNoYm9hcmRTZXJ2aWNlTGlzdFNlc3Npb25zUmVzcG9uc2USLwoIc2Vzc2lvbnMYASADKAsyHS5wYWdlcmVwb3J0LnYxLldlYlNlc3Npb25NZXRhIjIKJERhc2hib2FyZFNlcnZpY2VSZXZva2VTZXNzaW9uUmVxdWVzdBIKCgJpZBgBIAEoCSInCiVEYXNoYm9hcmRTZXJ2aWNlUmV2b2tlU2Vzc2lvblJlc3BvbnNlIjsKKERhc2hib2FyZFNlcnZpY2VSZXZva2VBbGxTZXNzaW9uc1JlcXVlc3QSDwoHc3ViamVjdBgBIAEoCSI8CilEYXNoYm9hcmRTZXJ2aWNlUmV2b2tlQWxsU2Vzc2lvbnNSZXNwb25zZRIPCgdyZXZva2VkGAEgASgDMq8IChBEYXNoYm9hcmRTZXJ2aWNlElMKCkdldFNlc3Npb24SIC5wYWdlcmVwb3J0LnYxLkdldFNlc3Npb25SZXF1ZXN0GiEucGFnZXJlcG9ydC52MS5HZXRTZXNzaW9uUmVzcG9uc2UiABJwCglMaXN0UGFnZXMSLy5wYWdlcmVwb3J0LnYxLkRhc2hib2FyZFNlcnZpY2VMaXN0UGFnZXNSZXF1ZXN0GjAucGFnZXJlcG9ydC52MS5EYXNoYm9hcmRTZXJ2aWNlTGlzdFBhZ2VzUmVzcG9uc2UiABJzCgpEZWxldGVQYWdlEjAucGFnZXJlcG9ydC52MS5EYXNoYm9hcmRTZXJ2aWNlRGVsZXRlUGFnZVJlcXVlc3QaMS5wYWdlcmVwb3J0LnYxLkRhc2hib2FyZFNlcnZpY2VEZWxldGVQYWdlUmVzcG9uc2UiABJTCgpMaXN0VG9rZW5zEiAucGFnZXJlcG9ydC52MS5MaXN0VG9rZW5zUmVxdWVzdBohLnBhZ2VyZXBvcnQudjEuTGlzdFRva2Vuc1Jlc3BvbnNlIgASVgoLQ3JlYXRlVG9rZW4SIS5wYWdlcmVwb3J0LnYxLkNyZWF0ZVRva2VuUmVxdWVzdBoiLnBhZ2VyZXBvcnQudjEuQ3JlYXRlVG9rZW5SZXNwb25zZSIAElYKC1JvdGF0ZVRva2VuEiEucGFnZXJlcG9ydC52MS5Sb3RhdGVUb2tlblJlcXVlc3QaIi5wYWdlcmVwb3J0LnYxLlJvdGF0ZVRva2VuUmVzcG9uc2UiABJWCgtEZWxldGVUb2tlbhIhLnBhZ2VyZXBvcnQudjEuRGVsZXRlVG9rZW5SZXF1ZXN0GiIucGFnZXJlcG9ydC52MS5EZWxldGVUb2tlblJlc3BvbnNlIgASeQoMTGlzdFNlc3Npb25zEjIucGFnZXJlcG9ydC52MS5EYXNoYm9hcmRTZXJ2aWNlTGlzdFNlc3Npb25zUmVxdWVzdBozLnBhZ2VyZXBvcnQudjEuRGFzaGJvYXJkU2VydmljZUxpc3RTZXNzaW9uc1Jlc3BvbnNlIgASfAoNUmV2b2tlU2Vzc2lvbhIzLnBhZ2VyZXBvcnQudjEuRGFzaGJvYXJkU2VydmljZVJldm9rZVNlc3Npb25SZXF1ZXN0GjQucGFnZXJlcG9ydC52MS5EYXNoYm9hcmRTZXJ2aWNlUmV2b2tlU2Vzc2lvblJlc3BvbnNlIgASiAEKEVJldm9rZUFsbFNlc3Npb25zEjcucGFnZXJlcG9ydC52MS5EYXNoYm9hcmRTZXJ2aWNlUmV2b2tlQWxsU2Vzc2lvbnNSZXF1ZXN0GjgucGFnZXJlcG9ydC52MS5EYXNoYm9hcmRTZXJ2aWNlUmV2b2tlQWxsU2Vzc2lvbnNSZXNwb25zZSIAQj1aO2dpdGh1Yi5jb20vZHVzYW4vcGFnZS1yZXBvcnQvZ2VuL3BhZ2VyZXBvcnQvdjE7cGFnZXJlcG9ydHYxYgZwcm90bzM", [file_pagereport_v1_pagereport]);
 
 /**
  * @generated from message pagereport.v1.GetSessionRequest
@@ -82,6 +82,13 @@ export type GetSessionResponse = Message<"pagereport.v1.GetSessionResponse"> & {
    * @generated from field: int64 token_default_ttl_seconds = 9;
    */
   tokenDefaultTtlSeconds: bigint;
+
+  /**
+   * Whether the identity is an admin: allowlisted and listed in `admins`.
+   *
+   * @generated from field: bool is_admin = 10;
+   */
+  isAdmin: boolean;
 };
 
 /**
@@ -355,6 +362,176 @@ export const DeleteTokenResponseSchema: GenMessage<DeleteTokenResponse> = /*@__P
   messageDesc(file_pagereport_v1_dashboard, 14);
 
 /**
+ * WebSessionMeta describes one browser login. The cookie secret is never part
+ * of it. Timestamps are Unix seconds UTC.
+ *
+ * @generated from message pagereport.v1.WebSessionMeta
+ */
+export type WebSessionMeta = Message<"pagereport.v1.WebSessionMeta"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string subject = 2;
+   */
+  subject: string;
+
+  /**
+   * @generated from field: string email = 3;
+   */
+  email: string;
+
+  /**
+   * @generated from field: string login = 4;
+   */
+  login: string;
+
+  /**
+   * @generated from field: int64 created_at = 5;
+   */
+  createdAt: bigint;
+
+  /**
+   * @generated from field: int64 auth_time = 6;
+   */
+  authTime: bigint;
+
+  /**
+   * @generated from field: int64 last_seen_at = 7;
+   */
+  lastSeenAt: bigint;
+
+  /**
+   * @generated from field: int64 expires_at = 8;
+   */
+  expiresAt: bigint;
+
+  /**
+   * Untrusted client-supplied text; render as text only.
+   *
+   * @generated from field: string user_agent = 9;
+   */
+  userAgent: string;
+
+  /**
+   * True for the session that made this request.
+   *
+   * @generated from field: bool current = 10;
+   */
+  current: boolean;
+};
+
+/**
+ * Describes the message pagereport.v1.WebSessionMeta.
+ * Use `create(WebSessionMetaSchema)` to create a new message.
+ */
+export const WebSessionMetaSchema: GenMessage<WebSessionMeta> = /*@__PURE__*/
+  messageDesc(file_pagereport_v1_dashboard, 15);
+
+/**
+ * @generated from message pagereport.v1.DashboardServiceListSessionsRequest
+ */
+export type DashboardServiceListSessionsRequest = Message<"pagereport.v1.DashboardServiceListSessionsRequest"> & {
+  /**
+   * Admin only: list every user's sessions. Ignored for non-admins, who
+   * always get their own.
+   *
+   * @generated from field: bool all = 1;
+   */
+  all: boolean;
+};
+
+/**
+ * Describes the message pagereport.v1.DashboardServiceListSessionsRequest.
+ * Use `create(DashboardServiceListSessionsRequestSchema)` to create a new message.
+ */
+export const DashboardServiceListSessionsRequestSchema: GenMessage<DashboardServiceListSessionsRequest> = /*@__PURE__*/
+  messageDesc(file_pagereport_v1_dashboard, 16);
+
+/**
+ * @generated from message pagereport.v1.DashboardServiceListSessionsResponse
+ */
+export type DashboardServiceListSessionsResponse = Message<"pagereport.v1.DashboardServiceListSessionsResponse"> & {
+  /**
+   * @generated from field: repeated pagereport.v1.WebSessionMeta sessions = 1;
+   */
+  sessions: WebSessionMeta[];
+};
+
+/**
+ * Describes the message pagereport.v1.DashboardServiceListSessionsResponse.
+ * Use `create(DashboardServiceListSessionsResponseSchema)` to create a new message.
+ */
+export const DashboardServiceListSessionsResponseSchema: GenMessage<DashboardServiceListSessionsResponse> = /*@__PURE__*/
+  messageDesc(file_pagereport_v1_dashboard, 17);
+
+/**
+ * @generated from message pagereport.v1.DashboardServiceRevokeSessionRequest
+ */
+export type DashboardServiceRevokeSessionRequest = Message<"pagereport.v1.DashboardServiceRevokeSessionRequest"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+};
+
+/**
+ * Describes the message pagereport.v1.DashboardServiceRevokeSessionRequest.
+ * Use `create(DashboardServiceRevokeSessionRequestSchema)` to create a new message.
+ */
+export const DashboardServiceRevokeSessionRequestSchema: GenMessage<DashboardServiceRevokeSessionRequest> = /*@__PURE__*/
+  messageDesc(file_pagereport_v1_dashboard, 18);
+
+/**
+ * @generated from message pagereport.v1.DashboardServiceRevokeSessionResponse
+ */
+export type DashboardServiceRevokeSessionResponse = Message<"pagereport.v1.DashboardServiceRevokeSessionResponse"> & {
+};
+
+/**
+ * Describes the message pagereport.v1.DashboardServiceRevokeSessionResponse.
+ * Use `create(DashboardServiceRevokeSessionResponseSchema)` to create a new message.
+ */
+export const DashboardServiceRevokeSessionResponseSchema: GenMessage<DashboardServiceRevokeSessionResponse> = /*@__PURE__*/
+  messageDesc(file_pagereport_v1_dashboard, 19);
+
+/**
+ * @generated from message pagereport.v1.DashboardServiceRevokeAllSessionsRequest
+ */
+export type DashboardServiceRevokeAllSessionsRequest = Message<"pagereport.v1.DashboardServiceRevokeAllSessionsRequest"> & {
+  /**
+   * @generated from field: string subject = 1;
+   */
+  subject: string;
+};
+
+/**
+ * Describes the message pagereport.v1.DashboardServiceRevokeAllSessionsRequest.
+ * Use `create(DashboardServiceRevokeAllSessionsRequestSchema)` to create a new message.
+ */
+export const DashboardServiceRevokeAllSessionsRequestSchema: GenMessage<DashboardServiceRevokeAllSessionsRequest> = /*@__PURE__*/
+  messageDesc(file_pagereport_v1_dashboard, 20);
+
+/**
+ * @generated from message pagereport.v1.DashboardServiceRevokeAllSessionsResponse
+ */
+export type DashboardServiceRevokeAllSessionsResponse = Message<"pagereport.v1.DashboardServiceRevokeAllSessionsResponse"> & {
+  /**
+   * @generated from field: int64 revoked = 1;
+   */
+  revoked: bigint;
+};
+
+/**
+ * Describes the message pagereport.v1.DashboardServiceRevokeAllSessionsResponse.
+ * Use `create(DashboardServiceRevokeAllSessionsResponseSchema)` to create a new message.
+ */
+export const DashboardServiceRevokeAllSessionsResponseSchema: GenMessage<DashboardServiceRevokeAllSessionsResponse> = /*@__PURE__*/
+  messageDesc(file_pagereport_v1_dashboard, 21);
+
+/**
  * DashboardService is the browser-facing API used by the embedded React SPA.
  *
  * It is the only surface that accepts script-initiated requests, and it
@@ -432,6 +609,39 @@ export const DashboardService: GenService<{
     methodKind: "unary";
     input: typeof DeleteTokenRequestSchema;
     output: typeof DeleteTokenResponseSchema;
+  },
+  /**
+   * ListSessions lists active (not revoked, not expired) web sessions. Callers
+   * see their own; admins may ask for every user's with all = true.
+   *
+   * @generated from rpc pagereport.v1.DashboardService.ListSessions
+   */
+  listSessions: {
+    methodKind: "unary";
+    input: typeof DashboardServiceListSessionsRequestSchema;
+    output: typeof DashboardServiceListSessionsResponseSchema;
+  },
+  /**
+   * RevokeSession ends one web session. Own sessions, or any for admins;
+   * someone else's id reads as NotFound for non-admins.
+   *
+   * @generated from rpc pagereport.v1.DashboardService.RevokeSession
+   */
+  revokeSession: {
+    methodKind: "unary";
+    input: typeof DashboardServiceRevokeSessionRequestSchema;
+    output: typeof DashboardServiceRevokeSessionResponseSchema;
+  },
+  /**
+   * RevokeAllSessions ends every session of a subject. Anyone may do this for
+   * their own subject ("log out everywhere"); other subjects are admin-only.
+   *
+   * @generated from rpc pagereport.v1.DashboardService.RevokeAllSessions
+   */
+  revokeAllSessions: {
+    methodKind: "unary";
+    input: typeof DashboardServiceRevokeAllSessionsRequestSchema;
+    output: typeof DashboardServiceRevokeAllSessionsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_pagereport_v1_dashboard, 0);

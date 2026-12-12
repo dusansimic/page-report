@@ -171,6 +171,29 @@ func (f *fakeStore) TouchToken(_ context.Context, id string, at time.Time) error
 	return nil
 }
 
+// Web sessions are exercised against a real store in sessions_test.go.
+func (f *fakeStore) CreateSession(context.Context, store.WebSession) error { return nil }
+func (f *fakeStore) GetSession(context.Context, string) (store.WebSession, error) {
+	return store.WebSession{}, store.ErrNotFound
+}
+func (f *fakeStore) TouchSession(context.Context, string, time.Time) error { return nil }
+func (f *fakeStore) ListSessions(context.Context, string, time.Time) ([]store.WebSession, error) {
+	return nil, nil
+}
+func (f *fakeStore) ListAllSessions(context.Context, time.Time) ([]store.WebSession, error) {
+	return nil, nil
+}
+func (f *fakeStore) RevokeSession(context.Context, string) error { return store.ErrNotFound }
+func (f *fakeStore) RevokeSessionForSubject(context.Context, string, string) error {
+	return store.ErrNotFound
+}
+func (f *fakeStore) RevokeSessionsForSubject(context.Context, string) (int64, error) {
+	return 0, nil
+}
+func (f *fakeStore) DeleteExpiredSessions(context.Context, time.Time) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeStore) Ping(context.Context) error { return nil }
 func (f *fakeStore) Close() error               { return nil }
 

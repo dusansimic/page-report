@@ -34,3 +34,17 @@ type Page struct {
 	SessionID     string
 	SessionTitle  string
 }
+
+type WebSession struct {
+	ID         string
+	SecretHash string
+	Subject    string
+	Email      string
+	Login      string
+	CreatedAt  time.Time
+	AuthTime   time.Time
+	LastSeenAt time.Time
+	ExpiresAt  time.Time
+	UserAgent  string
+	RevokedAt  *time.Time
+}

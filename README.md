@@ -53,6 +53,7 @@ PR_GITHUB_CLIENT_SECRET=...
 
 Signing in lands you on `/dashboard`, which lists the reports you published:
 open, copy link, or delete. `/tokens` manages the credentials the CLI uses.
+`/sessions` lists your browser logins and revokes them.
 
 A token is displayed **once**, when it is created — only a hash is stored, so
 the server cannot show it again. If you lose one, rotate it. Rotating keeps the
@@ -230,13 +231,14 @@ see `config.example.yml` for the full commented reference.
 | `listen_addr` | `PR_LISTEN_ADDR` | `:8080` | bind address |
 | `base_url` | `PR_BASE_URL` | — | public base URL (everything is served here) |
 | `database_url` | `PR_DATABASE_URL` | — | Postgres connection URL |
-| `session_secret` | `PR_SESSION_SECRET` | — | ≥32 bytes, signs session cookies |
+| `session_secret` | `PR_SESSION_SECRET` | — | ≥32 bytes, signs the OAuth state cookie (web sessions are stored in the database) |
 | `session_ttl` | `PR_SESSION_TTL` | `24h` | web session lifetime |
 | `max_upload_bytes` | `PR_MAX_UPLOAD_BYTES` | `5242880` | upload size cap |
 | `token_default_ttl` | `PR_TOKEN_DEFAULT_TTL` | `0` | expiry preselected for new tokens (`0` = never) |
 | `token_mint_reauth_window` | `PR_TOKEN_MINT_REAUTH_WINDOW` | `10m` | how fresh a session must be to mint a token (`0` disables) |
 | `provider` | `PR_PROVIDER` | — | `github` or `oidc`, for web login |
 | `allowlist` | `PR_ALLOWLIST` | — | emails / GitHub logins (comma-separated in env) |
+| `admins` | `PR_ADMINS` | — | emails / GitHub logins who may list and revoke all users' web sessions (comma-separated in env); must also be allowlisted |
 | `github.client_id/_secret` | `PR_GITHUB_CLIENT_ID/_SECRET` | — | GitHub OAuth app |
 | `oidc.issuer/client_id/client_secret` | `PR_OIDC_*` | — | OIDC client |
 | `dev` | `PR_DEV` | `false` | allow an http base URL locally |
@@ -298,6 +300,12 @@ The browser dashboard is the one surface that accepts script-initiated
 requests. It uses a separate service (`DashboardService`), authenticates with
 the session cookie, and requires a same-origin `Origin` header; no CORS handler
 is registered, so cross-origin callers fail their preflight.
+
+Web sessions are rows in the database, not signed cookies: `pr_session` holds
+`<id>.<secret>` and only `sha256(secret)` is stored. A session has an absolute
+lifetime (`session_ttl`), can be revoked from the **Sessions** page (logout
+revokes too), and is re-checked against the allowlist on every request. Admins
+(`admins`) can also revoke other users' sessions.
 
 Note that these three controls are **not layered behind an origin boundary**.
 An earlier version put reports on a second domain; that was collapsed

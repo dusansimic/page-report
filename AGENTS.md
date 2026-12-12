@@ -250,11 +250,27 @@ controls on the grounds that they look redundant.
 ## Auth architecture (do not merge these)
 
 - **Human web login** (`/auth/*`): **goth** authorization-code flow against
-  GitHub or OIDC. Callback URL is `base_url + /auth/callback`. Mints the
-  `pr_session` cookie: host-only, HttpOnly, `SameSite=Lax`.
+  GitHub or OIDC. Callback URL is `base_url + /auth/callback`. goth's OAuth
+  state lives in a short-lived (10 min) signed `pr_oauth` cookie
+  (`internal/auth/oauthstore.go`); `session_secret` signs only that.
+- **Web sessions are database rows, not JWTs or signed cookies**
+  (`internal/auth/session.go`, table `web_sessions`). `pr_session` =
+  `<id>.<secret>`; only `sha256(secret)` is stored; validation is one lookup by
+  id plus a constant-time compare. Valid = row exists, not revoked, before
+  `expires_at` (absolute `session_ttl`, no sliding renewal), identity still
+  matches the allowlist (re-checked every request). `last_seen_at` is written
+  at most once a minute. Cookie: host-only, HttpOnly, `SameSite=Lax`.
   Lax, not Strict, is deliberate — report links get opened from chat clients,
   and Strict would withhold the cookie on that first top-level navigation. Lax
   still withholds it from cross-site POST, which is what every RPC is.
+  Logout and the Sessions page revoke by setting `revoked_at`. Do not move
+  identity back into the cookie: revocation is the point. `internal/auth` talks
+  to the DB through the `SessionStore` interface (adapter in `cmd/pr-server`).
+- **Admins** (`admins` config, same `Match` as the allowlist; must also be
+  allowlisted) may list all sessions and revoke any. Everyone may revoke their
+  own, or all of their own ("log out everywhere"). Someone else's session id
+  returns **NotFound** to non-admins, like pages. Expired rows are deleted
+  hourly once 7 days past expiry.
 - **CLI tokens** (`internal/auth/token.go`): `prt_<id>_<secret>`, minted by the
   server. Only `sha256(secret)` is stored. Validation is one indexed lookup by
   id plus a constant-time compare. The identity provider is not involved.
@@ -266,8 +282,8 @@ controls on the grounds that they look redundant.
   header plus the session cookie, and no CORS handler is registered anywhere, so
   cross-origin preflights fail. Do not add one.
 - **Allowlist** (`Match`: email then login) is applied to both paths.
-- **Fresh-auth gate.** `CreateToken`/`RotateToken` require the session to have
-  authenticated within `token_mint_reauth_window`, and return the exact string
+- **Fresh-auth gate.** `CreateToken`/`RotateToken` require the session row's
+  `auth_time` (set at login, never refreshed) to be within `token_mint_reauth_window`, and return the exact string
   `reauth_required` so the SPA can bounce the user through login. A token
   outlives its session and works anywhere; a stale tab should not mint one.
 
