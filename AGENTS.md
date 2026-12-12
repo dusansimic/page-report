@@ -16,16 +16,24 @@ two binaries.
 | `gen/` | buf-generated code — **never hand-edit** |
 | `internal/config` | viper config: YAML + `PR_*` env overrides |
 | `internal/auth` | goth web login, session cookie, CLI token mint/validate, allowlist |
-| `internal/store` | Postgres persistence (pgx + sqlc queries in `queries/`, generated `db/`) + goose runner |
+| `internal/store` | Postgres persistence: pgx pool, goose runner (`migrate.go`) |
+| `internal/store/queries` | sqlc input: hand-written SQL, one file per table group |
+| `internal/store/db` | sqlc output — **never hand-edit** |
+| `internal/store/storetest` | test helper: private Postgres schema per test (tests only) |
+| `internal/store/sqliteimport` | one-off SQLite → Postgres copy for `pr-server import-sqlite` |
 | `internal/server` | HTTP surface: one mux, both RPC services, SPA + page serving |
 | `internal/client` | CLI-side: token store, XDG config file, connect client |
 | `web/app` | React SPA (Vite + TS); `dist` is embedded into the server |
-| `migrations/` | goose SQL migrations (`00001_init.sql`, ...), embedded into the binary |
+| `migrations/` | goose SQL migrations (`00001_init.sql`, ...), embedded into the binary; also sqlc's schema |
+| `mise.toml`, `mise.lock` | tool versions, tasks and dev daemons (`mise run <task>`) |
+| `sqlc.yaml` | sqlc config (schema = `migrations/`, queries = `internal/store/queries`) |
+| `scripts/` | `dev-env.sh` (per-worktree env for dev daemons), `check-docker-versions.sh` (CI) |
 | `skills/page-report/` | agent skill (`SKILL.md`, `examples/`, `templates/`) teaching the upload flow |
 | `install.sh` | POSIX curl-to-shell installer for the CLI |
 
 Package boundaries: `internal/client` is imported only by `cmd/page-report`;
-`internal/server` and `internal/store` only by `cmd/pr-server`.
+`internal/server` and `internal/store` (including `sqliteimport`) only by
+`cmd/pr-server`; `internal/store/storetest` only by tests.
 `internal/config` and `internal/auth` are shared.
 
 ## Contract-first workflow
@@ -33,32 +41,45 @@ Package boundaries: `internal/client` is imported only by `cmd/page-report`;
 1. Edit `proto/pagereport/v1/pagereport.proto` (CLI API) or `dashboard.proto`
    (browser API). Both are in the same protobuf package, so message names must
    be unique across the two files — hence `DashboardServiceListPagesRequest`.
-2. `buf lint && buf generate`. This writes Go into `gen/` **and** TypeScript
+2. `mise run gen` (buf lint, buf format, buf generate, sqlc generate). This writes Go into `gen/` **and** TypeScript
    into `web/app/src/gen`.
 3. Commit both generated trees together with the proto change.
 
 Codegen plugins are pinned as `tool` directives in `go.mod` and invoked through
-`go tool` from `buf.gen.yaml`, so a fresh clone needs only Go and buf — no
+`go tool` from `buf.gen.yaml`, so a fresh clone needs only mise — no
 globally installed `protoc-gen-*`. CI regenerates and fails if `gen/` does not
 match the proto, which is what makes "never hand-edit `gen/`" enforceable.
 
 ## Migrations
 
 Add `migrations/0000N_name.sql` with `-- +goose Up` / `-- +goose Down`
-sections (`goose -dir migrations create name sql` works; goose is pinned in mise.toml). Never edit an
-already-applied migration. Migrations are embedded via the `migrations` package
-and applied automatically at server startup. sqlc reads the same directory as
-its schema, so after a migration or a change under `internal/store/queries/`
-run `sqlc generate` (`mise run gen`); `internal/store/db` is generated, never
-hand-edit it.
-
-Store tests need Postgres: set `PR_TEST_DATABASE_URL`. Each test gets a private
-schema (`internal/store/storetest`); without the variable tests skip, except
-under `CI=true`, where they fail.
+sections (`goose -dir migrations create name sql` works; goose is pinned in
+`mise.toml`). Never edit an already-applied migration. Migrations are embedded
+via the `migrations` package and applied automatically at server startup. sqlc
+reads the same directory as its schema, so after a migration or a change under
+`internal/store/queries/` run `mise run gen`; `internal/store/db` is generated,
+never hand-edit it.
 
 Installs that still have the old SQLite file move their data once with
 `pr-server import-sqlite --from <file>` (`internal/store/sqliteimport`, the only
-user of the SQLite driver).
+user of the SQLite driver). README "Upgrading from SQLite" has the procedure.
+
+## Database
+
+Postgres, through a pgx pool (`database_url`). Queries are written by hand in
+`internal/store/queries/*.sql` and compiled by sqlc into `internal/store/db`.
+Tables: pages, API tokens, web sessions.
+
+- **Owner predicate** is static SQL, not built at run time:
+  `owner_subject = @subject OR (owner_subject = '' AND created_by = ANY(@legacy_labels))`.
+  `legacy_labels` is never nil (a nil slice encodes as SQL `NULL` and would
+  match nothing); `legacyLabels` in `internal/store/postgres.go` guarantees it.
+  The partial index `idx_pages_legacy_created_by` serves the legacy branch.
+- A session filter is always ANDed onto the owner predicate.
+- **Tests** need `PR_TEST_DATABASE_URL`; each test gets a private schema
+  (`internal/store/storetest`). Unset means skip, except under `CI=true`, where
+  it fails. `mise run test:db` runs the tests against this worktree's dev db.
+  CI uses a `postgres:19` service container.
 
 ## Config
 
@@ -124,8 +145,8 @@ Four invariants:
 There are deliberately no path filters: they are evaluated for tag pushes too,
 and a skipped job never reports a status, which breaks required checks.
 
-CI is the only gate — there are no local git hooks. `verify / lint` and
-`verify / test` are the checks to require in branch protection.
+CI is the only gate — there are no local git hooks. `verify / lint`,
+`verify / test` and `verify / web` are the checks to require in branch protection.
 
 ## Release assets
 
@@ -275,7 +296,10 @@ controls on the grounds that they look redundant.
   server. Only `sha256(secret)` is stored. Validation is one indexed lookup by
   id plus a constant-time compare. The identity provider is not involved.
   `ParseToken` splits on the FIRST underscore after the prefix: the id is
-  base62, but the base64url secret often contains one.
+  base62, but the base64url secret often contains one. Tokens are a separate
+  credential from web sessions: revoking or expiring web sessions (Sessions
+  page, logout, admin revoke) does not revoke CLI tokens. Revoke those on the
+  Tokens page.
 - **Two services, two credentials.** `PageService` is bearer-only and stays
   browser-unreachable behind `denyScriptedFetch`. `DashboardService` is the only
   script-reachable surface: `guardDashboard` requires a same-origin `Origin`
@@ -301,7 +325,7 @@ is no backfill: `created_by` is not a stable key.
 Pages also carry an optional agent session (`session_source`, `session_id`,
 `session_title`) that the dashboard groups by. These are **labels, not access
 control**: owner scope stays the only boundary, and a session filter is always
-ANDed onto `ownerClause`, never a replacement for it. The server validates
+ANDed onto the owner predicate, never a replacement for it. The server validates
 them in `internal/server/session.go` (source allowlist, id charset); the CLI's
 detection precedence lives in `internal/client/session.go`. Titles reach the
 SPA as text nodes only.
@@ -309,37 +333,36 @@ SPA as text nodes only.
 ## Commits
 
 Use the [Conventional Commits](https://www.conventionalcommits.org/) format
-(`feat:`, `fix:`, `docs:`, `chore:`, …). Write commit messages with the
-`/caveman:caveman-commit` skill.
+(`feat:`, `fix:`, `docs:`, `chore:`, …). A Haiku subagent writes the message
+using the `caveman:caveman-commit` skill. Add no `Co-Authored-By` or
+"authored by" trailer.
 
 ## Commands
 
-```sh
-go build ./...            # build everything (works without a Node toolchain)
-go test -race ./...       # run tests as CI does
-buf lint && buf generate  # regenerate Go + TypeScript API code
-docker compose up --build # full stack behind Caddy
-```
+Tools and tasks come from mise: `mise install` once, then `mise run <task>`.
+`go build ./...` still works with no Node toolchain (see "Frontend"); the
+`build` task builds the dashboard first.
 
-Frontend:
+| Task | Does |
+|---|---|
+| `gen` | buf lint + format + generate, sqlc generate |
+| `build` | build the SPA, then `go build ./...` |
+| `test` | `go test -race`, leaves two cores free; extra args pass through |
+| `test:db` | `test` against this worktree's dev db (`PR_TEST_DATABASE_URL` wins if set) |
+| `lint` | all `lint:*` |
+| `lint:go` | gofmt, `go mod tidy` diff, golangci-lint |
+| `lint:web` | frontend lint + typecheck |
+| `lint:proto` | buf lint + format check |
+| `lint:sh` | shellcheck + actionlint |
+| `fmt` | gofmt, `go mod tidy`, buf format |
+| `check:gen` | regenerate, fail if `gen/`, `web/app/src/gen` or `internal/store/db` differ |
+| `dev`, `dev:stop`, `dev:logs` | start / stop / show logs of the dev daemons |
+| `db:url`, `db:psql`, `db:reset` | print the dev db URL, open psql, wipe and restart the db |
 
-```sh
-pnpm --dir web/app install
-pnpm --dir web/app build      # required before `go build` to embed the dashboard
-pnpm --dir web/app lint
-pnpm --dir web/app typecheck
-```
-
-CI (`_verify.yml`) is the gate; these are the local fixes for what it reports:
-
-```sh
-gofmt -w .                              # gofmt check
-go mod tidy                             # "go.mod is tidy" check
-golangci-lint run ./...                 # staticcheck, errcheck, ineffassign, unused
-buf format -w && buf generate           # buf format + "gen/ matches proto" checks
-shellcheck $(git ls-files '*.sh')       # shellcheck
-actionlint                              # workflow lint (also shellchecks run: blocks)
-```
+CI (`_verify.yml`) is the gate and runs these same tasks. Local fixes for what
+it reports: `mise run fmt` (gofmt, tidy, buf format), `mise run gen` (stale
+generated code), `mise run lint` to reproduce any lint failure. `docker compose
+up --build` runs the full stack behind Caddy.
 
 Local dev: `mise run dev` starts three mise daemons (experimental `[daemons]`,
 run by pitchfork): `db` (`postgres:19` container), `server` (`go run
@@ -354,52 +377,19 @@ browser sees one origin as it would in production. `scripts/dev-env.sh` sets
 and `web` daemons only (never in mise `[env]`, they would leak into `go test`)
 and sources the optional `.env` / `.env.local` first. Secrets (`PR_SESSION_SECRET`,
 provider settings, allowlist) go there or in `config.yml`; never in `mise.toml`.
-Other tasks: `dev:stop`, `dev:logs`, `db:psql`, `db:reset`, `db:url`, and
-`test:db` (tests against the worktree's db; CI sets `PR_TEST_DATABASE_URL`
-itself). The OAuth callback is `base_url + /auth/callback`, so it differs per
+The OAuth callback is `base_url + /auth/callback`, so it differs per
 worktree: see README "Local development".
 
-Compose reads secrets from `.env` / `.env.local`, both gitignored — keep OAuth
-client secrets and `PR_SESSION_SECRET` out of commits.
+Compose requires `POSTGRES_PASSWORD` and interpolates it into `PR_DATABASE_URL`,
+so it must be URL-safe. Compose reads secrets from `.env`, which is gitignored
+— keep OAuth client secrets and `PR_SESSION_SECRET` out of commits.
 
 ## Publishing reports with `page-report`
 
-This repo's own CLI doubles as the way agents hand HTML deliverables (plans,
-reports, analyses) to the user: upload the file, show the returned URL.
-
-Server URL precedence: `--server` > `PR_SERVER_URL` > `server_url` in
-`$XDG_CONFIG_HOME/page-report/config.yml`. The token lives next to that config
-in `credentials.json` (mode `0600`), or comes from `PR_TOKEN`, which wins.
-
-```sh
-page-report login                                # paste a token from <base_url>/tokens
-page-report whoami                               # which identity + token is in use
-page-report upload plan.html --title "Some plan" # prints the shareable page URL
-page-report upload plan.html --json              # {"id": "...", "url": "..."}
-page-report list [--json]                        # ids, titles, sizes, URLs
-page-report get <id> [-o file.html] [--meta]     # download HTML (stdout by default)
-page-report delete <id>
-page-report prune --older-than 30d
-```
-
-Agent rules:
-
-- `login` blocks on the user: they have to create a token in the web dashboard
-  (`<base_url>/tokens`) and paste it. Give them that URL and wait; do not try to
-  automate it. `echo "$TOKEN" | page-report login --token-stdin` is the
-  non-interactive form once they hand a token over.
-- The URL from `upload` is the deliverable — always show it. Opening it
-  requires a web login.
-- `list`, `get`, `delete` and `prune` only see reports this token's owner
-  published.
-- Uploaded HTML must be self-contained and script-free: inline CSS, no external
-  fonts or images, no JavaScript. `pageCSP` sandboxes reports without
-  `allow-scripts`, so `<script>` and `on*` handlers silently do nothing — this
-  is enforced, not advisory. Render charts as inline SVG.
-- Upload is outward-facing and persists server-side until `delete` — ask before
-  publishing unless the user asked for it.
-- Write generated report files to a scratch dir, not into the repo.
-
-`skills/page-report/SKILL.md` is the fuller agent-facing version of this.
+Agents hand HTML deliverables (plans, reports, analyses) to the user with this
+repo's own CLI: `page-report upload <file> --title "…"`, then show the URL. The
+full flow is in `skills/page-report/SKILL.md`. Uploaded HTML must be
+self-contained and script-free (enforced by `pageCSP`). Never write plans or
+reports into the repo; use a scratch dir.
 
 `CLAUDE.md` is a symlink to this file.

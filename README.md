@@ -38,14 +38,23 @@ Report HTML is attacker-controlled by assumption and is quarantined by a
 ```sh
 BASE_DOMAIN=reports.example.org
 PR_BASE_URL=https://reports.example.org
-PR_SESSION_SECRET=<32+ random bytes>
+POSTGRES_PASSWORD=<URL-safe password>   # e.g. openssl rand -hex 24
+PR_SESSION_SECRET=<32+ random bytes>    # e.g. openssl rand -hex 32
 PR_PROVIDER=github                     # or oidc
 PR_ALLOWLIST=your-github-login
+PR_ADMINS=your-github-login            # optional: may revoke all users' sessions
 PR_GITHUB_CLIENT_ID=...
 PR_GITHUB_CLIENT_SECRET=...
 ```
 
-3. `docker compose up --build -d`. Caddy terminates TLS.
+   Compose starts a `postgres:19` service (`db`, data in the `pgdata` volume)
+   and passes the server a `PR_DATABASE_URL` built from `POSTGRES_PASSWORD`.
+   Because the password is placed in a URL, it must be URL-safe: use hex or
+   alphanumeric characters only (`openssl rand -hex 24`). `POSTGRES_USER` and
+   `POSTGRES_DB` are optional and default to `page_report`.
+
+3. `docker compose up --build -d`. Caddy terminates TLS. The server waits for
+   the database and applies migrations on start.
 4. Open `https://reports.example.org`, sign in, and create a CLI token on the
    **Tokens** page.
 
@@ -243,6 +252,28 @@ see `config.example.yml` for the full commented reference.
 | `oidc.issuer/client_id/client_secret` | `PR_OIDC_*` | — | OIDC client |
 | `dev` | `PR_DEV` | `false` | allow an http base URL locally |
 
+## Upgrading from SQLite
+
+Earlier releases stored everything in a SQLite file in the `data` volume
+(`/data/page-report.db`). The server now needs Postgres. Move the data once:
+
+1. Update `.env` as in the Quickstart (add `POSTGRES_PASSWORD`; `PR_DB_PATH` is
+   gone). Stop the old app: `docker compose stop app`.
+2. Back up the old volume, for example:
+   `docker run --rm -v <project>_data:/data -v "$PWD":/backup alpine tar czf /backup/data-backup.tgz -C /data .`
+   (`docker volume ls` shows the exact volume name).
+3. Start the database: `docker compose up -d db`.
+4. Import:
+   `docker compose run --rm app import-sqlite --from /data/page-report.db`.
+   Compose mounts the `data` volume read-only at `/data` for this. The command
+   reads the same `PR_*` settings as the server and prints the numbers of
+   imported pages and API tokens; compare them with your old install.
+5. Start everything: `docker compose up --build -d`.
+
+Everyone has to log in again: web sessions now live in the database, so old
+session cookies are invalid. CLI tokens and pages are kept. After you check
+the result you can remove the `data` volume mount from `compose.yml`.
+
 ## Upgrading from the two-domain layout
 
 Earlier versions served the API and the report pages on two separate domains
@@ -305,7 +336,9 @@ Web sessions are rows in the database, not signed cookies: `pr_session` holds
 `<id>.<secret>` and only `sha256(secret)` is stored. A session has an absolute
 lifetime (`session_ttl`), can be revoked from the **Sessions** page (logout
 revokes too), and is re-checked against the allowlist on every request. Admins
-(`admins`) can also revoke other users' sessions.
+(`admins`) can also list and revoke other users' sessions. CLI tokens are a
+separate credential: revoking web sessions does not revoke them, so revoke
+tokens on the **Tokens** page.
 
 Note that these three controls are **not layered behind an origin boundary**.
 An earlier version put reports on a second domain; that was collapsed
@@ -317,20 +350,23 @@ Do not weaken them.
 ## Development
 
 ```sh
-go build ./... && go test -race ./...     # works without a Node toolchain
-pnpm --dir web/app install
-pnpm --dir web/app build                 # embed the dashboard into the binary
-buf lint && buf generate                 # after editing proto/
+mise install             # Go, Node, pnpm, buf, sqlc, linters (pinned in mise.lock)
+mise run build           # build the dashboard, then all Go packages
+mise run test:db         # Go tests against this worktree's dev database
+mise run lint            # Go, web, proto, shell and workflow checks
+mise run gen             # after editing proto/, migrations/ or internal/store/queries/
 ```
+
+`mise run test` runs the tests without a database; store tests are then
+skipped. Set `PR_TEST_DATABASE_URL` (or use `test:db`) to run them.
 
 `go build` works on a clean checkout without Node: `web/app/dist` ships a
 `.gitkeep` so the embed resolves, and a server built that way answers the
 dashboard routes with a 503 explaining the missing build step.
 
 There are no git hooks: CI is the gate. Every check it runs has a local
-equivalent listed under "Commands" in `AGENTS.md` — `gofmt -w .`,
-`go mod tidy`, `golangci-lint run ./...`, `buf format -w`,
-`pnpm --dir web/app lint`, `shellcheck`, `actionlint`.
+equivalent in the mise task table under "Commands" in `AGENTS.md`; CI itself
+runs those tasks.
 
 ### Local development
 
