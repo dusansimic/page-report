@@ -1,9 +1,16 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  createConnectQueryKey,
+  useMutation,
+  useQuery,
+} from "@connectrpc/connect-query";
+import { useForm } from "@tanstack/react-form";
 import { Copy, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
-import { dashboardClient, sessionQueryKey, useSession } from "@/hooks/session";
+import { DashboardService } from "@/gen/pagereport/v1/dashboard_pb";
+import { useSession } from "@/hooks/session";
 import { errorMessage, isReauthRequired, login } from "@/lib/transport";
 import { absolute, relative } from "@/lib/format";
 import {
@@ -34,7 +41,12 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -54,7 +66,8 @@ import {
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
-const tokensKey = ["tokens"] as const;
+/** Mirrors the server's maxTokenNameLen (internal/server/dashboard.go). */
+const MAX_NAME_LEN = 64;
 const HOUR = 3600;
 
 const EXPIRY_CHOICES: { label: string; value: number }[] = [
@@ -74,14 +87,24 @@ export function Tokens() {
     name: string;
   } | null>(null);
 
-  const { data, isPending, error } = useQuery({
-    queryKey: tokensKey,
-    queryFn: () => dashboardClient.listTokens({}),
-  });
+  const { data, isPending, error } = useQuery(
+    DashboardService.method.listTokens,
+    {},
+  );
 
   const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: tokensKey });
-    queryClient.invalidateQueries({ queryKey: sessionQueryKey });
+    queryClient.invalidateQueries({
+      queryKey: createConnectQueryKey({
+        schema: DashboardService.method.listTokens,
+        cardinality: undefined,
+      }),
+    });
+    queryClient.invalidateQueries({
+      queryKey: createConnectQueryKey({
+        schema: DashboardService.method.getSession,
+        cardinality: undefined,
+      }),
+    });
   };
 
   /**
@@ -98,12 +121,7 @@ export function Tokens() {
     toast.error(errorMessage(err));
   };
 
-  const create = useMutation({
-    mutationFn: (input: { name: string; expiresInSeconds: number }) =>
-      dashboardClient.createToken({
-        name: input.name,
-        expiresInSeconds: BigInt(input.expiresInSeconds),
-      }),
+  const create = useMutation(DashboardService.method.createToken, {
     onSuccess: (resp) => {
       setCreating(false);
       setRevealed(resp.token);
@@ -112,8 +130,7 @@ export function Tokens() {
     onError: onMintError,
   });
 
-  const rotate = useMutation({
-    mutationFn: (id: string) => dashboardClient.rotateToken({ id }),
+  const rotate = useMutation(DashboardService.method.rotateToken, {
     onSuccess: (resp) => {
       setRevealed(resp.token);
       invalidate();
@@ -121,8 +138,7 @@ export function Tokens() {
     onError: onMintError,
   });
 
-  const del = useMutation({
-    mutationFn: (id: string) => dashboardClient.deleteToken({ id }),
+  const del = useMutation(DashboardService.method.deleteToken, {
     onSuccess: () => {
       toast.success("Token deleted");
       setPendingDelete(null);
@@ -219,7 +235,7 @@ export function Tokens() {
                       <IconAction
                         label="Rotate: issue a new secret, invalidating the old one"
                         disabled={rotate.isPending}
-                        onClick={() => rotate.mutate(t.id)}
+                        onClick={() => rotate.mutate({ id: t.id })}
                       >
                         <RefreshCw />
                       </IconAction>
@@ -247,7 +263,10 @@ export function Tokens() {
         defaultExpiry={Number(session?.tokenDefaultTtlSeconds ?? 0)}
         onClose={() => setCreating(false)}
         onSubmit={(name, expiresInSeconds) =>
-          create.mutate({ name, expiresInSeconds })
+          create.mutate({
+            name,
+            expiresInSeconds: BigInt(expiresInSeconds),
+          })
         }
       />
 
@@ -272,7 +291,7 @@ export function Tokens() {
             <AlertDialogAction
               variant="destructive"
               disabled={del.isPending}
-              onClick={() => pendingDelete && del.mutate(pendingDelete.id)}
+              onClick={() => pendingDelete && del.mutate({ id: pendingDelete.id })}
             >
               Delete
             </AlertDialogAction>
@@ -331,11 +350,18 @@ function CreateTokenDialog({
   onClose: () => void;
   onSubmit: (name: string, expiresInSeconds: number) => void;
 }) {
-  const [name, setName] = useState("");
-  const [expiry, setExpiry] = useState(defaultExpiry);
+  const form = useForm({
+    defaultValues: { name: "", expiry: defaultExpiry },
+    onSubmit: ({ value }) => onSubmit(value.name.trim(), value.expiry),
+  });
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
       <DialogContent>
         <DialogHeader>
           <DialogTitle>New CLI token</DialogTitle>
@@ -343,53 +369,96 @@ function CreateTokenDialog({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            onSubmit(name.trim(), expiry);
+            e.stopPropagation();
+            form.handleSubmit();
           }}
           className="space-y-4"
         >
-          <Field>
-            <FieldLabel htmlFor="token-name">Name</FieldLabel>
-            <Input
-              id="token-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="laptop"
-              maxLength={64}
-              autoFocus
-              required
-            />
-            <FieldDescription>
-              A label so you can tell your tokens apart later.
-            </FieldDescription>
-          </Field>
+          <form.Field
+            name="name"
+            validators={{
+              onChange: ({ value }) => {
+                const v = value.trim();
+                if (v === "") return { message: "Name is required." };
+                if (v.length > MAX_NAME_LEN)
+                  return {
+                    message: `Name must be at most ${MAX_NAME_LEN} characters.`,
+                  };
+                return undefined;
+              },
+            }}
+          >
+            {(field) => {
+              const invalid =
+                field.state.meta.isTouched && !field.state.meta.isValid;
+              return (
+                <Field data-invalid={invalid}>
+                  <FieldLabel htmlFor="token-name">Name</FieldLabel>
+                  <Input
+                    id="token-name"
+                    name={field.name}
+                    value={field.state.value}
+                    onBlur={field.handleBlur}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    placeholder="laptop"
+                    aria-invalid={invalid}
+                    autoFocus
+                  />
+                  <FieldDescription>
+                    A label so you can tell your tokens apart later.
+                  </FieldDescription>
+                  {invalid && <FieldError errors={field.state.meta.errors} />}
+                </Field>
+              );
+            }}
+          </form.Field>
 
-          <Field>
-            <FieldLabel htmlFor="token-expiry">Expires</FieldLabel>
-            <Select
-              items={EXPIRY_CHOICES}
-              value={expiry}
-              onValueChange={(next) => setExpiry(Number(next))}
-            >
-              <SelectTrigger id="token-expiry" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {EXPIRY_CHOICES.map((c) => (
-                  <SelectItem key={c.value} value={c.value}>
-                    {c.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
+          <form.Field
+            name="expiry"
+            validators={{
+              onChange: ({ value }) =>
+                EXPIRY_CHOICES.some((c) => c.value === value)
+                  ? undefined
+                  : { message: "Choose one of the listed expiry options." },
+            }}
+          >
+            {(field) => (
+              <Field data-invalid={!field.state.meta.isValid}>
+                <FieldLabel htmlFor="token-expiry">Expires</FieldLabel>
+                <Select
+                  items={EXPIRY_CHOICES}
+                  value={field.state.value}
+                  onValueChange={(next) => field.handleChange(Number(next))}
+                >
+                  <SelectTrigger id="token-expiry" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {EXPIRY_CHOICES.map((c) => (
+                      <SelectItem key={c.value} value={c.value}>
+                        {c.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {!field.state.meta.isValid && (
+                  <FieldError errors={field.state.meta.errors} />
+                )}
+              </Field>
+            )}
+          </form.Field>
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={pending || name.trim() === ""}>
-              Create token
-            </Button>
+            <form.Subscribe selector={(s) => s.values.name.trim()}>
+              {(trimmed) => (
+                <Button type="submit" disabled={pending || trimmed === ""}>
+                  Create token
+                </Button>
+              )}
+            </form.Subscribe>
           </DialogFooter>
         </form>
       </DialogContent>
