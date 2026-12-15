@@ -126,7 +126,7 @@ Two entry points over three reusable workflows. The `_`-prefixed ones are
 |---|---|---|
 | `ci.yml` | push `main`, every PR, dispatch | verify, then build CLI + image. On a push to `main` also pushes the image to GHCR as `main` + `sha-<sha>`. Never releases, never moves `latest`. |
 | `release.yml` | push tag `v*`, dispatch with a tag | verify, build, then publish a GitHub Release and push the image to GHCR. Only workflow with `contents: write`, and the only one that moves `latest`/`X.Y`. |
-| `_verify.yml` | reusable | `lint` + `test` jobs (+ `web`). Tools come from `jdx/mise-action` (`mise.lock`, `--locked`) and steps call `mise run <task>`, so CI matches local. Includes golangci-lint, actionlint, `mise lock --check`, `check:gen` drift (buf + sqlc) and `scripts/check-docker-versions.sh`; `test` needs no services. |
+| `_verify.yml` | reusable | `lint` + `test` jobs (+ `web`). Tools come from `jdx/mise-action` (`mise.lock`, `--locked`) and steps call `mise run <task>`, so CI matches local. Includes golangci-lint, jactionlint, `mise lock --check`, `check:gen` drift (buf + sqlc) and `scripts/check-docker-versions.sh`; `test` needs no services. |
 | `_build-cli.yml` | reusable | 4× `GOOS`/`GOARCH` matrix, uploads artifacts. |
 | `_build-image.yml` | reusable | one native runner per arch, by-digest push, merge job builds the manifest list. |
 
@@ -371,7 +371,7 @@ Tools and tasks come from mise: `mise install` once, then `mise run <task>`.
 | `lint:go` | gofmt, `go mod tidy` diff, golangci-lint |
 | `lint:web` | frontend lint + typecheck |
 | `lint:proto` | buf lint + format check |
-| `lint:sh` | shellcheck + actionlint |
+| `lint:sh` | shellcheck + jactionlint |
 | `fmt` | gofmt, `go mod tidy`, buf format |
 | `check:gen` | regenerate, fail if `gen/`, `web/app/src/gen` or `internal/store/db` differ |
 | `dev`, `dev:stop`, `dev:logs` | start / stop / show logs of the dev daemons |

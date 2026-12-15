@@ -9,7 +9,7 @@ pnpm = "10.33.0"         # keep equal to web/app/package.json packageManager
 "aqua:golangci/golangci-lint" = "2.12.2"  # keep equal to _verify.yml
 "aqua:sqlc-dev/sqlc" = "1.31.1"
 shellcheck = "0.12.0"
-actionlint = "1.7.12"
+jactionlint = "2.7.2"
 pitchfork = "2.38.0"      # supervises [daemons]
 "go:github.com/pressly/goose/v3/cmd/goose" = "3.30.2"
 
@@ -58,10 +58,10 @@ description = "buf lint and format check"
 run = ["buf lint", "buf format --diff --exit-code"]
 
 [tasks."lint:sh"]
-description = "shellcheck on tracked shell scripts, actionlint on workflows"
+description = "shellcheck on tracked shell scripts, jactionlint on workflows"
 run = '''
 git ls-files -z '*.sh' | xargs -0 -r shellcheck
-actionlint
+jactionlint
 '''
 
 [tasks.lint]

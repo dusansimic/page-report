@@ -34,7 +34,7 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           version: 2026.11.14
-          install_args: go aqua:bufbuild/buf aqua:golangci/golangci-lint aqua:sqlc-dev/sqlc shellcheck actionlint
+          install_args: go aqua:bufbuild/buf aqua:golangci/golangci-lint aqua:sqlc-dev/sqlc shellcheck jactionlint
 
       - name: mise.lock is up to date
         run: mise lock --check
@@ -78,7 +78,7 @@ jobs:
 
       - run: go build ./...
 
-      # ---- shell + workflows (shellcheck, actionlint) ----
+      # ---- shell + workflows (shellcheck, jactionlint) ----
       - run: mise run lint:sh
 
       # ---- Dockerfile base images match mise.toml ----
