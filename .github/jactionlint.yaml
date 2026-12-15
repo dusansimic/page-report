@@ -1,0 +1,3 @@
+# The correctness profile runs only the correctness checks. The `default`
+# profile adds security and policy rules that this repo has not adopted.
+profile: correctness
