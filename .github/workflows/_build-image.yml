@@ -205,8 +205,12 @@ jobs:
           esac
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/attest-build-provenance@v4
+      # The attest-build-provenance wrapper set this; kept so the registry
+      # push behaves the same (some registries return >16KB of headers).
+      - uses: actions/attest@v4
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true
+        env:
+          NODE_OPTIONS: --max-http-header-size=32768
